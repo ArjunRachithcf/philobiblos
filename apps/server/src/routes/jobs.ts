@@ -58,7 +58,7 @@ export async function jobRoutes(app: FastifyInstance, cfg: Config, db: Db, deps:
   const monthlyWork = (month: string, deadline: Date): MonthlyWork => ({
     mail: () => refreshMail(db, { ...cfg, connectors: deps.connectors }, deps.mail),
     ...(deps.shares ? { shares: () => deps.shares!.kick() } : {}),
-    prices: () => priceRuns({ now, ...deps.env, deadline }),
+    prices: () => priceRuns({ ...deps.env, now, deadline }),
     plan: async () => { const p = keepPlan(db, month); return { status: 'done', detail: `${p.kept ? 'kept' : 'kept already'}, ${p.lines} picks` }; },
     ...(deps.ai ? { ai_suggest: () => deps.ai!.suggest({ until: deadline }), ai_explain: () => deps.ai!.explain({ month, until: deadline }) } : {}),
   });
