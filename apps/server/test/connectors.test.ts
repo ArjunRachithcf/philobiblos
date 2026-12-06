@@ -215,6 +215,7 @@ describe('relaxed alignment: the public suffix list from tldts (philobiblos#72)'
     ['two names under an IDN public suffix', 'книжная.рф', 'другая.рф', false],
     ['a fullwidth letter (IDNA would map it)', 'ｑuillmere.example', 'quillmere.example', false],
     ['a look-alike Cyrillic letter', 'quillmerе.example', 'quillmere.example', false],
+    ['a percent escape in a U-label (the URL parser would decode it)', 'mail.bücher%73tube.example', 'bücherstube.example', false],
     // Not host names: never aligned, not even with themselves.
     ['an empty name', '', 'quillmere.example', false],
     ['an empty label', 'mail..quillmere.example', 'quillmere.example', false],

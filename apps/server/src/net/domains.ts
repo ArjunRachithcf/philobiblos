@@ -13,13 +13,12 @@ const PSL = { allowIcannDomains: true, allowPrivateDomains: true, extractHostnam
 
 /**
  * One label in A-labels (RFC 5890), or null. A label with characters outside ASCII is converted after NFC and lower
- * case, and only when that is all IDNA changes in it: a fullwidth letter or any other UTS #46 mapping is refused, so two
- * names that only look alike never become one. A label with an ASCII character outside [a-z0-9-] is refused before any
- * conversion (the URL host parser would decode a "%41").
+ * case, and only when that is all IDNA changes in it (the A-label read back is the label as given): a fullwidth letter,
+ * a "%41" the URL host parser would decode, or any other UTS #46 mapping is refused, so two names that only look alike
+ * never become one.
  */
 const aLabel = (label: string): string | null => {
   if (!NON_ASCII.test(label)) return ASCII_LABEL.test(label) ? label : null;
-  if (/\p{ASCII}/u.test(label.replace(/[a-z0-9-]/g, ''))) return null;
   const u = label.normalize('NFC').toLowerCase();
   const a = domainToASCII(u);
   return a && !a.includes('.') && ASCII_LABEL.test(a) && domainToUnicode(a) === u ? a : null;
