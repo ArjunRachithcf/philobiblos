@@ -149,12 +149,16 @@ describe('a kept field never holds the address or a long number', () => {
   it.each([
     ['the address as written', 'Example Street 1'], ['diacritics', 'CH-8000 Zürich'], ['Str.', 'Example Str. 1'], ['strasse', 'Examplestrasse 1'],
     ['a soft hyphen', 'Exam­ple Street 1'], ['a zero-width space', 'Example​ Street 1'], ['other case and spacing', 'EXAMPLE   street 1'],
+    // Invisible characters outside \p{Cf} (philobiblos#72).
+    ['a combining grapheme joiner', 'Exa\u034Fmple Street 1'], ['a variation selector', 'Example\uFE0F Street 1'],
+    ['a variation selector from the supplement', 'Example Stre\u{E0100}et 1'],
   ])('%s: dropped', (_n, v) => expect(safeField(`Delivered to ${v}`, parts)).toBeNull());
 
   it.each([
     ['spaces', '4111 1111 1111 1111'], ['an en dash', '4111–1111–1111–1111'], ['apostrophes', "4111'1111'1111'1111"], ['underscores', '4111_1111_1111_1111'],
     ['commas', '4111,1111,1111,1111'], ['zero-width spaces', '4111​1111​1111​1111'], ['" - "', '4111 - 1111 - 1111 - 1111'], ['full-width digits', '４１１１ 1111 1111 1111'],
     ['slashes', '4111/1111/1111/1111'], ['NBSP', '4111 1111 1111 1111'],
+    ['Hangul fillers', '4111\u31641111\u31641111\u31641111'], ['variation selectors', '4111\uFE0F1111\u{E0100}1111\u034F1111'],
   ])('a card-like number with %s: dropped', (_n, v) => expect(safeField(`Card ${v}`, [])).toBeNull());
 
   // philobiblos#13's residue, against an address whose name and street share no word (so each rule is tested alone).
@@ -162,6 +166,8 @@ describe('a kept field never holds the address or a long number', () => {
   it.each([
     ['a compound street abbreviated', 'Bahnhofstr. 12'], ['ue for ü', 'CH-8000 Zuerich'], ['the surname alone', 'Herr Brightwater'],
     ['the name reversed', 'Brightwater, Alex'],
+    // A Hangul filler is a letter: inside a word it would hide the word (philobiblos#72).
+    ['a Hangul filler in the street', 'Bahnhof\u3164strasse 12'], ['a halfwidth Hangul filler in the surname', 'Herr Bright\uFFA0water'],
   ])('%s: dropped', (_n, v) => expect(safeField(`Delivered to ${v}`, other)).toBeNull());
   it('a common street word on its own is no reason to drop a field', () => expect(safeField('Strasse der Bücher', addressParts('A Reader\nLange Strasse 1'))).toBe('Strasse der Bücher'));
 
@@ -173,10 +179,12 @@ describe('a kept field never holds the address or a long number', () => {
   });
 
   it('hostile input costs linear time: a From of 200k (, a field of 1M digits and separators', async () => {
-    const t0 = Date.now();
+    // A linear run takes some tens of milliseconds; a quadratic one on these sizes takes minutes. The bound is loose for a
+    // slow, loaded runner (as connectors.test.ts's), and measured with the monotonic clock (philobiblos#72).
+    const t0 = performance.now();
     expect(await verify(message({ from: `${'('.repeat(200_000)} a@quillmere.example` }))).toMatchObject({ accepted: false, reason: 'a header is too long' });
     expect(safeField('1 '.repeat(500_000), [])).toBeNull();
-    expect(Date.now() - t0).toBeLessThan(500);
+    expect(performance.now() - t0).toBeLessThan(3000);
   });
 
   it('MIME nested too deep, or too many parts: unreadable, not a crash', async () => {
@@ -308,10 +316,11 @@ describe('the mail boundary (architecture)', () => {
   const root = fileURLToPath(new URL('../src/', import.meta.url));
   const files = (dir: string): string[] => readdirSync(dir).flatMap((f) => { const p = join(dir, f); return statSync(p).isDirectory() ? files(p) : /\.ts$/.test(f) ? [p] : []; });
   const src = files(root).map((f) => ({ f: relative(root, f), s: readFileSync(f, 'utf8') }));
-  it('imapflow only in net/imap.ts; mailauth only in mail/verify.ts, its alignment only in net/domains.ts; DNS only in net/', () => {
+  it('imapflow only in net/imap.ts; mailauth only in mail/verify.ts, none of its inner files; the public suffix list only in net/domains.ts; DNS only in net/', () => {
     expect(src.filter((x) => /from ['"]imapflow['"]/.test(x.s)).map((x) => x.f)).toEqual(['net/imap.ts']);
-    expect(src.filter((x) => /from ['"]mailauth['"]/.test(x.s)).map((x) => x.f)).toEqual(['mail/verify.ts']);
-    expect(src.filter((x) => /from ['"]mailauth\//.test(x.s)).map((x) => x.f)).toEqual(['net/domains.ts']);
+    expect(src.filter((x) => /['"]mailauth['"]/.test(x.s)).map((x) => x.f)).toEqual(['mail/verify.ts']);
+    expect(src.filter((x) => /['"]mailauth\//.test(x.s)).map((x) => x.f)).toEqual([]);
+    expect(src.filter((x) => /['"]tldts['"]/.test(x.s)).map((x) => x.f)).toEqual(['net/domains.ts']);
     expect(src.filter((x) => /from ['"]node:dns/.test(x.s)).map((x) => x.f).sort()).toEqual(['net/dns.ts', 'net/egress.ts']);
   });
   it('the IMAP connection reads and never changes: no flag, move, copy, delete, expunge or append', () => {

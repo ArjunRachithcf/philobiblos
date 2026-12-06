@@ -146,7 +146,7 @@ function TypedItem({ it, busy, onAnswer }: { it: InboxItem; busy: boolean; onAns
       <div className="card stack">
         <p className="footnote">{[day(it.mail?.date ?? it.createdAt), it.mail?.number ? `invoice ${it.mail.number}` : null].filter(Boolean).join(' · ')}</p>
         <Notice kind="info" title="Not counted yet.">
-          {`The bookshop mailed an invoice with ${typed?.part ? 'some of the books' : 'the books'} of the one typed in${by}${typed?.number ? ` (number ${typed.number})` : ''}${typed ? `, ${money(typed.totalC, 'always')}` : ''}${typed?.more ? `, and ${typed.more} more ${typed.more === 1 ? 'copy' : 'copies'}` : ''}. If it is the same purchase, ${typed?.more ? 'only the copies beyond the typed ones are added' : 'it counts once'}; if it is another purchase, its copies are added.`}
+          {typed?.gone ? `This mail was held as maybe the invoice typed in${by}${typed.number ? ` (number ${typed.number})` : ''}, but another mail counts that invoice now. Its copies are added as another purchase.` : `The bookshop mailed an invoice with ${typed?.part ? 'some of the books' : 'the books'} of the one typed in${by}${typed?.number ? ` (number ${typed.number})` : ''}${typed ? `, ${money(typed.totalC, 'always')}` : ''}${typed?.more ? `, and ${typed.more} more ${typed.more === 1 ? 'copy' : 'copies'}` : ''}. If it is the same purchase, ${typed?.more ? 'only the copies beyond the typed ones are added' : 'it counts once'}; if it is another purchase, its copies are added.`}
         </Notice>
         {it.found.length > 0 && (
           <ul className="footnote" aria-label="Its books">
@@ -154,8 +154,9 @@ function TypedItem({ it, busy, onAnswer }: { it: InboxItem; busy: boolean; onAns
           </ul>
         )}
         <div className="btn-row">
-          <button type="button" className="btn btn-sm btn-primary" data-first disabled={busy} onClick={() => onAnswer(it, 'same')}>The same invoice</button>
-          <button type="button" className="btn btn-sm" disabled={busy} onClick={() => onAnswer(it, 'another')}>Another purchase</button>
+          {/* Nothing of the typed invoice is left for this mail: the same would be refused (philobiblos#70). */}
+          {!typed?.gone && <button type="button" className="btn btn-sm btn-primary" data-first disabled={busy} onClick={() => onAnswer(it, 'same')}>The same invoice</button>}
+          <button type="button" className={typed?.gone ? 'btn btn-sm btn-primary' : 'btn btn-sm'} data-first={typed?.gone || undefined} disabled={busy} onClick={() => onAnswer(it, 'another')}>Another purchase</button>
         </div>
       </div>
     </section>

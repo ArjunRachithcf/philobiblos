@@ -5,6 +5,8 @@
 // in the browser as text and sent as it is; the server reads its columns and keeps none of its text. Typing only holds
 // values (WCAG 3.2.2): a check shows only while it is the check of what is entered now. An invoice that may be one the
 // bookshop's mail counted already is asked about before it counts (philobiblos#58): the same invoice, or another purchase.
+// Each answer is kept while what is entered stays the same and sent with the next, one a mail (philobiblos#70): an
+// invoice holding two mails' books is asked about one mail, then the other.
 import { useEffect, useId, useRef, useState } from 'react';
 import type { components } from '@philobiblos/contracts/openapi';
 import { ApiError, api, message } from '../api';
@@ -15,6 +17,7 @@ import { CSV_MAX, TOO_LONG, decodeCsv } from '../csvfile';
 type Result = components['schemas']['OrderEntryResult'];
 type Recent = components['schemas']['OrderEntrySummary'];
 type MaybeMailed = components['schemas']['MaybeMailed'];
+type Answer = NonNullable<components['schemas']['OrderEntry']['mailed']>[number];
 type Kind = 'invoice' | 'quote';
 interface Row { title: string; author: string; isbn: string; qty: string; price: string; available: boolean }
 const EMPTY: Row = { title: '', author: '', isbn: '', qty: '1', price: '', available: true };
@@ -42,7 +45,7 @@ export function RecordEntry({ month, monthName, orderStatus, onRecorded }: { mon
   const [done, setDone] = useState<Result | null>(null);
   const [error, setError] = useState<string | null>(null);
   // The server's question about a mail it may be, while it is about what is entered now.
-  const [ask, setAsk] = useState<{ key: string; question: string; mail: MaybeMailed } | null>(null);
+  const [ask, setAsk] = useState<{ key: string; question: string; mail: MaybeMailed; answers: Answer[] } | null>(null);
   // One request at a time: a second tap on Record while the first runs would record an invoice without a number twice.
   const [busy, setBusy] = useState(false);
   const k: Kind = quotable ? kind : 'invoice';
@@ -86,13 +89,13 @@ export function RecordEntry({ month, monthName, orderStatus, onRecorded }: { mon
   const key = JSON.stringify(now);
   const shown = check && check.key === key ? check.result : done;
 
-  const send = async (dryRun: boolean, mailed?: { mail: string; answer: 'same' | 'another' }) => {
+  const send = async (dryRun: boolean, mailed: Answer[] = []) => {
     if (busy) return;
     setError(null); setDone(null); setAsk(null);
     if (typeof now === 'string') return setError(now);
     setBusy(true);
     try {
-      const r = await api<Result>('/orders/entries', { method: 'POST', body: { ...now, dryRun, ...(mailed ? { mailed } : {}) } });
+      const r = await api<Result>('/orders/entries', { method: 'POST', body: { ...now, dryRun, ...(mailed.length ? { mailed } : {}) } });
       if (dryRun) return setCheck({ key, result: r });
       setCheck(null); setDone(r); setSaid(''); void loadRecent();
       setRows([{ ...EMPTY }]); setCsv(''); setNumber(''); setDate(''); setShopPick(''); setShopName('');
@@ -100,7 +103,7 @@ export function RecordEntry({ month, monthName, orderStatus, onRecorded }: { mon
     } catch (e) {
       setCheck(null);
       const asked = e instanceof ApiError && e.status === 409 ? (e.body as { maybeMailed?: MaybeMailed } | null)?.maybeMailed : undefined;
-      if (asked) setAsk({ key, question: e instanceof Error ? e.message : '', mail: asked });
+      if (asked) setAsk({ key, question: e instanceof Error ? e.message : '', mail: asked, answers: mailed });
       else setError(message(e));
     } finally { setBusy(false); }
   };
@@ -191,10 +194,11 @@ export function RecordEntry({ month, monthName, orderStatus, onRecorded }: { mon
         <div className="stack" role="group" aria-label={asking.question} tabIndex={-1} ref={askRef}>
           <Notice kind="info" title={asking.question}>
             {`The bookshop’s invoice${asking.mail.number ? ` ${asking.mail.number}` : ''} came by mail and counts already, ${asking.mail.more ? `with some of these books for ${format(asking.mail.total, 'always')}. If it is the same purchase, only the ${copiesOf(asking.mail.more)} beyond the mail’s are recorded` : asking.mail.part ? `with these books and more for ${format(asking.mail.total, 'always')}. If they are part of it, nothing new is recorded` : `with the same books for ${format(asking.mail.total, 'always')}. The same invoice records nothing new`}; another purchase records these copies too.`}
+            {asking.mail.settles?.length ? ` The mail named ${asking.mail.settles.length === 1 ? 'a line' : 'lines'} Philobiblos could not place: ${asking.mail.settles.map((x) => `${how === 'csv' ? 'row' : 'book'} ${x.row} may be its ${x.title ? `“${x.title}”` : 'line with no title'}`).join(', ')}. ${asking.mail.settles.length === 1 ? 'That one is' : 'Those are'} recorded from this invoice either way, and the same invoice also takes ${asking.mail.settles.length === 1 ? 'the mail’s line' : 'the mail’s lines'} out of the Inbox; if ${asking.mail.settles.length === 1 ? 'it is' : 'they are'} another book, answer another purchase.` : ''}
           </Notice>
           <div className="btn-row">
-            <button type="button" className="btn btn-primary" aria-disabled={busy || undefined} onClick={() => void send(false, { mail: asking.mail.mail, answer: 'same' })}>{asking.mail.more ? 'It holds that invoice' : asking.mail.part ? 'Part of that invoice' : 'The same invoice'}</button>
-            <button type="button" className="btn" aria-disabled={busy || undefined} onClick={() => void send(false, { mail: asking.mail.mail, answer: 'another' })}>Another purchase</button>
+            <button type="button" className="btn btn-primary" aria-disabled={busy || undefined} onClick={() => void send(false, [...asking.answers, { mail: asking.mail.mail, answer: 'same' }])}>{asking.mail.more ? 'It holds that invoice' : asking.mail.part ? 'Part of that invoice' : 'The same invoice'}</button>
+            <button type="button" className="btn" aria-disabled={busy || undefined} onClick={() => void send(false, [...asking.answers, { mail: asking.mail.mail, answer: 'another' }])}>Another purchase</button>
           </div>
         </div>
       )}
@@ -204,8 +208,8 @@ export function RecordEntry({ month, monthName, orderStatus, onRecorded }: { mon
           <>
             <Notice kind={shown.dryRun ? 'info' : 'ok'} title={shown.dryRun ? 'Nothing is recorded yet.' : 'Recorded.'}>
               {shown.sameAsMail
-                ? (shown.sameAsMail.more
-                  ? `It holds the invoice that came by mail on ${longDay(shown.sameAsMail.cameOn)}: only the ${copiesOf(shown.sameAsMail.more)} beyond it ${shown.dryRun ? 'would be' : 'are'} counted.`
+                ? (shown.sameAsMail.more || shown.sameAsMail.unplaced
+                  ? `${shown.sameAsMail.more ? 'It holds' : shown.sameAsMail.part ? 'Part of' : 'The same invoice as'} the one that came by mail on ${longDay(shown.sameAsMail.cameOn)}: only the ${copiesOf((shown.sameAsMail.more ?? 0) + (shown.sameAsMail.unplaced ?? 0))} ${shown.sameAsMail.more ? 'beyond it' : 'it could not place'} ${shown.dryRun ? 'would be' : 'are'} counted.`
                   : `${shown.sameAsMail.part ? 'Part of' : 'The same invoice as'} the one that came by mail on ${longDay(shown.sameAsMail.cameOn)}: nothing new is counted.`)
                 : shown.kind === 'invoice'
                 ? `${copiesOf(copies(shown))} for ${format(shown.total, 'always')} ${shown.dryRun ? 'would be' : 'are'} in the library.`

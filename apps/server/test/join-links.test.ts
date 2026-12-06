@@ -246,7 +246,8 @@ describe('one answer, and one timing, for every link that does not open', () => 
         for (const [what, token, remote] of all) (ms[what] ??= []).push((await timed(url, token, remote)).ms);
       }
       const medians = Object.entries(ms).map(([what, xs]) => [what, xs.sort((x, y) => x - y)[1]!] as const);
-      for (const [what, m] of medians) expect(m, `${url} ${what}`).toBeGreaterThanOrEqual(FLOOR - 1);
+      // The floor is a floor: the wait is rounded up and checked again (philobiblos#84), so never under it.
+      for (const [what, m] of medians) expect(m, `${url} ${what}`).toBeGreaterThanOrEqual(FLOOR);
       const spread = Math.max(...medians.map((x) => x[1])) - Math.min(...medians.map((x) => x[1]));
       expect(spread, `${url}: ${JSON.stringify(medians)}`).toBeLessThan(FLOOR);
     }
@@ -562,6 +563,20 @@ describe('a link\'s uses count only at the passkey\'s enrolment, in the same tra
     expect(db.select().from(t.joinLink).where(eq(t.joinLink.id, id)).get()!.uses).toBe(1);
     expect(waitingPeople(db).map((p) => p.name)).toEqual(['Jordan']);
     expect(db.select().from(t.passkey).where(eq(t.passkey.id, 'cred-2')).all()).toEqual([]);
+  });
+
+  it('expired between the options and the enrolment: the same answer, and nothing kept (#79)', async () => {
+    const { app: a, db } = await app();
+    home(db);
+    const { id, token } = await makeLink(a, db);
+    const o = await options(a, token, 'Jordan');
+    expect(o.statusCode).toBe(200);
+    db.update(t.joinLink).set({ expiresAt: new Date(Date.now() - 1000).toISOString() }).where(eq(t.joinLink.id, id)).run();
+    const late = await verify(a, o.json(), 'cred-late');
+    expect([late.statusCode, late.json()]).toEqual([404, NOT_HERE]);
+    expect(db.select().from(t.joinLink).where(eq(t.joinLink.id, id)).get()!.uses).toBe(0);
+    expect(waitingPeople(db)).toEqual([]);
+    expect(db.select().from(t.passkey).where(eq(t.passkey.id, 'cred-late')).all()).toEqual([]);
   });
 
   it('an enrolment that fails (a passkey already enrolled) counts no use and stores no one', async () => {

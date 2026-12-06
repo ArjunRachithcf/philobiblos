@@ -10,8 +10,12 @@ const SPECIAL = /[\\^$.*+?()[\]{}|/]/g;
 /** A word or phrase as a literal inside a pattern. */
 export const literal = (s: string) => s.replace(SPECIAL, '\\$&');
 
-/** Folded for comparing: NFKC, format characters (zero-width spaces, soft hyphens) gone, white space as one space. */
-export const fold = (s: string) => s.normalize('NFKC').replace(/\p{Cf}/gu, '').replace(/\s+/g, ' ').trim();
+/**
+ * Folded for comparing: NFKC, invisible characters gone (format characters such as zero-width spaces and soft hyphens,
+ * and every other default-ignorable one: a combining grapheme joiner, a Hangul filler, a variation selector), white
+ * space as one space.
+ */
+export const fold = (s: string) => s.normalize('NFKC').replace(/[\p{Cf}\p{Default_Ignorable_Code_Point}]/gu, '').replace(/\s+/g, ' ').trim();
 
 /**
  * The phrases as one alternation, longest first (so "delivery time" wins over "delivery"). A word ending in `*`

@@ -110,10 +110,15 @@ export async function joinRoutes(app: FastifyInstance, cfg: Config, db: Db, weba
     const byLink = l.byLink.hit(hash);
     return byAddress && byLink;
   };
-  /** Waits out what is left of the floor, then sends. */
+  /**
+   * Waits out what is left of the floor, then sends. A timer has millisecond steps and may fire a little before its time
+   * as performance.now() counts it, so the wait is rounded up and the time checked again until the floor has passed
+   * (philobiblos#84).
+   */
   const answer = async (reply: FastifyReply, start: number, status: number, body?: unknown) => {
-    const left = floor - (performance.now() - start);
-    if (left > 0) await new Promise((r) => setTimeout(r, left));
+    for (let left = floor - (performance.now() - start); left > 0; left = floor - (performance.now() - start)) {
+      await new Promise((r) => setTimeout(r, Math.ceil(left)));
+    }
     return body === undefined ? reply.code(status).send() : reply.code(status).send(body);
   };
   const pub = { config: { auth: 'public' as const } };

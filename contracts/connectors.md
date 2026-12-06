@@ -190,16 +190,17 @@ effects of the mail of its kind in the table above, on the same records, and not
   effect then, as when read. It is never
   dismissed unanswered. A typed invoice another mail counts as, or asks about, is not asked about again; of several
   that fit, the one sharing the most copies, then the newest. A typed one with another number counts as before. A mail
-  with a line Philobiblos cannot place, then the same invoice typed afterwards in full, is not asked about (the typed one
-  holds a book the mail names none for): philobiblos#70.
+  line Philobiblos cannot place may be a typed line: "An unplaced line", below (philobiblos#70).
 - **Maybe mailed already** (philobiblos#58): the same rule the other way round. An invoice typed or imported whose
   every row names a book Philobiblos has (since philobiblos#64, below: one holding the mail's books may name others), with the same books in the same quantities and the same total as a verified
   mailed invoice that counted (read in the last 30 days; not one sent again, counted as a typed one, or waiting as maybe
   one; a line added from the Inbox since counts as the book it was added as), and with no number or the mail's, is asked about before it counts, at entry time: 409 with `maybeMailed` (the
   mail's Inbox item id, the day its Date header names, its number, its books' total), "Is this the invoice that came by
-  mail on …?". The person sends the entry again with `mailed: { mail, answer }`: `same`, and the entry is kept as the
-  mail's duplicate (`order_entry.duplicate_of`): no copy, price, order line or pile changes; `another`, and it counts.
-  An answer about another mail than the one that fits now is asked again; `same` with none that fits is 409. A dry run
+  mail on …?". The person sends the entry again with the answers so far, one a mail (`mailed: [{ mail, answer }, …]`,
+  philobiblos#70): `same`, and the entry is kept as the mail's duplicate (`order_entry.duplicate_of`): no copy, price,
+  order line or pile changes; `another`, and it counts, unless another mail fits it, which is asked about next. An
+  answer about a mail that does not fit now is left aside, and the one that fits is asked about; `same` with none that
+  fits is 409; two answers about one mail are 400. A dry run
   names the mail (`maybeMailed`) and asks nothing. A mail an entry is the same as is not asked about again; of several,
   the newest. An entry kept as a mail's duplicate stands for that mail: a mail read later never waits as maybe it nor
   counts as it by its number, and
@@ -221,10 +222,23 @@ effects of the mail of its kind in the table above, on the same records, and not
   answer (one typed while it waited included; never one it was answered about: `notTyped` for another purchase), and it
   stays held, asked about the next that fits: a mail holding two typed invoices is asked about each in turn. Its card
   shows what is left of each (`found`, `typed.totalC`). The same about a typed one that no longer fits what is left of
-  the mail is 409, and changes nothing. Each typed one a mail is the same as is never undone alone. An entry typed or imported that holds books of two mails is refused (409, no
-  question), to be recorded part by part: one answer cannot settle two mails. An entry kept as a mail's duplicate makes
+  the mail is 409, and changes nothing. Each typed one a mail is the same as is never undone alone. An entry typed or
+  imported that holds books of two mails is asked about one mail, then, answered the same, about the other for what it
+  holds beyond the first (philobiblos#70); another purchase to either is no reason to refuse it. The same to both is
+  refused (409), to be recorded part by part: an entry stands for one mail. An entry kept as a mail's duplicate makes
   its own copies, and its undo takes them back. A held mail's lines are not decided before the answer; after it, a line
   Philobiblos cannot place waits in the Inbox, as any such line (the answer is kept apart from a dismissal).
+- **An unplaced line** (philobiblos#70): a mailed invoice's line that names no book Philobiblos has (and was not added
+  from the Inbox since) stands, when two invoices are compared, for one line of the typed one with the same copies at
+  the same total, whole: a book Philobiblos has, or one the typed invoice would add. Only after every book both name is
+  taken (a named copy is never taken by it), and only beside at least one book both name. So a mail with such a line,
+  then the same invoice typed in full (or typed first, then mailed), is asked about, never counted twice. The question
+  says so (`maybeMailed.unplaced`: "The N copies the mail named but Philobiblos could not place count from this invoice
+  either way."): the typed one counts those copies whatever the answer (the mail never did). The same also settles the
+  mail's line: kept with the answer as a share of the typed line's book with the mail line's place (`shared[].line`, in
+  the entry's undo record or the mail's `shared`), so it is no longer in the mail's Inbox item, and adding or skipping
+  it is 409; neither record is compared by it again. Undoing the typed one gives the line back to the Inbox. Added from
+  the Inbox before the typed one, the line is that book, and compared as any.
 - **Undo** (philobiblos#45, `POST /orders/entries/{id}/undo`; `GET /orders/entries` lists the last 7 days'): an invoice
   typed or imported is undone by whoever recorded it, or an admin, within 7 days (`UNDO_DAYS`), while nothing it changed
   has changed since: its copies removed, a tap's copy it took the tap's again, its order lines as they were (a line

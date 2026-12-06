@@ -1,6 +1,6 @@
 // Sign-in (ADR 0010). Standalone only: under HomersLab these answer 404 (Homeward signs people in).
 import type { FastifyInstance, FastifyReply, FastifyRequest } from 'fastify';
-import { and, eq } from 'drizzle-orm';
+import { and, eq, gt, isNull } from 'drizzle-orm';
 import { ulid } from 'ulid';
 import type { Config } from '../config';
 import type { Db } from '../db/open';
@@ -75,12 +75,15 @@ export async function authRoutes(app: FastifyInstance, cfg: Config, db: Db, weba
     const taken = () => reply.code(409).send({ error: 'this passkey is already enrolled' });
     if (db.select({ id: t.passkey.id }).from(t.passkey).where(eq(t.passkey.id, cred.id)).get()) return taken();
     const label = passkeyLabel(req.body?.label);
-    const now = new Date().toISOString();
+    const at = new Date();
+    const now = at.toISOString();
     let personId: string | null = null;
     let recovery = false;
     try { db.transaction((tx) => {
-      const invite = tx.select().from(t.invite).where(eq(t.invite.id, pending.inviteId!)).get();
-      if (!invite || !useInvite(tx as unknown as Db, invite.id)) return;
+      // The link is checked again here, not only at the options: used or expired since then, it enrols no one.
+      const invite = tx.select().from(t.invite)
+        .where(and(eq(t.invite.id, pending.inviteId!), isNull(t.invite.usedAt), gt(t.invite.expiresAt, now))).get();
+      if (!invite || !useInvite(tx as unknown as Db, invite.id, at)) return;
       if (invite.kind === 'setup') {
         // The first admin: an admin of the household with this name and no passkey yet (an imported household),
         // or a new one.

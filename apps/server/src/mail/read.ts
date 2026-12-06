@@ -39,7 +39,7 @@ export class MailUnreadable extends Error {
   constructor(readonly code: string) { super(`the mail cannot be read: ${code}`); }
 }
 
-const fold = (s: string) => s.normalize('NFKD').replace(/\p{M}/gu, '').normalize('NFKC').replace(/\p{Cf}/gu, '');
+const fold = (s: string) => s.normalize('NFKD').replace(/\p{M}/gu, '').normalize('NFKC').replace(/[\p{Cf}\p{Default_Ignorable_Code_Point}]/gu, '');
 // The spellings compared as one word (locales/address.json `same`, every locale's): as a word's ending after two
 // letters (an abbreviated compound), and as a whole word with or without its full stop. Built from lower-case ASCII
 // words only (household/locale.ts checks them).
@@ -47,7 +47,7 @@ const SAME = SAME_WORDS.flatMap((g) => [
   ...(g.endings.length ? [[new RegExp(`(\\p{L}{2})(?:${g.endings.join('|')})\\b\\.?`, 'gu'), `$1${g.as}`] as const] : []),
   [new RegExp(`\\b(?:${g.words.join('|')})\\b\\.?`, 'g'), ` ${g.as} `] as const,
 ]);
-/** A string as compared: NFKC, without format characters (soft hyphens, zero-width spaces), diacritics folded (and
+/** A string as compared: NFKC, without invisible characters (soft hyphens, zero-width spaces, every default-ignorable one), diacritics folded (and
  * their transliterations: ue, oe, ae), lowercase, the spellings of a street word (locales/address.json, also as a
  * word's ending) as one word, every other non-letter-or-digit run as one space. */
 export const normal = (s: string) => SAME.reduce((v, [re, to]) => v.replace(re, to), fold(s).toLowerCase().replace(/ß/g, 'ss').replace(/ae/g, 'a').replace(/oe/g, 'o').replace(/ue/g, 'u'))
@@ -72,13 +72,13 @@ const ISBN13 = /^97[89]\d{10}$/;
 /**
  * A string field fit to keep, or null: dropped when it holds a piece of the delivery address, or a run of 12 or more
  * digits (whatever separates them: up to three characters that are neither letters nor digits) other than one
- * ISBN/EAN as the whole field. Applied after NFKC and with format characters stripped, so look-alike digits and
- * invisible separators count too. Bounded to 300 characters.
+ * ISBN/EAN as the whole field. Applied after NFKC and with invisible characters stripped (format and default-ignorable
+ * ones), so look-alike digits and invisible separators count too. Bounded to 300 characters.
  */
 export function safeField(v: unknown, address: string[]): string | null {
   if (typeof v !== 'string') return null;
-  // Kept as written (NFKC, format characters gone: Bücher stays Bücher); checked with its diacritics folded.
-  const out = v.normalize('NFKC').replace(/\p{Cf}/gu, '').replace(/[\r\n\t]+/g, ' ').trim().slice(0, 300);
+  // Kept as written (NFKC, invisible characters gone, format and default-ignorable ones: Bücher stays Bücher); checked with its diacritics folded.
+  const out = v.normalize('NFKC').replace(/[\p{Cf}\p{Default_Ignorable_Code_Point}]/gu, '').replace(/[\r\n\t]+/g, ' ').trim().slice(0, 300);
   const s = fold(out);
   if (!s) return null;
   const n = normal(s);
