@@ -1,7 +1,8 @@
 // The environment, read under the app's name (philobiblos#30). The app was called Shelf; its settings were SHELF_*.
 // For one release (every 0.1.x; gone in 0.2.0, test/env.test.ts holds that date) a SHELF_* name is still read as its
 // PHILOBIBLOS_* name, with one warning per process that names the old variables (never their values: some are secrets).
-// When both are set, the PHILOBIBLOS_* one wins and the warning says the old one was ignored. An empty value is no value:
+// When both are set, the PHILOBIBLOS_* one wins and the warning says the old one was ignored. An empty value (or one of
+// white space only) is no value:
 // it never hides an old name that is set, nor an image default (an empty data folder or database file would open a new,
 // empty database somewhere else). And the names that set one thing together are one setting (SETTINGS below): once any
 // new name of a setting is set, every old name of that setting is ignored, so old and new never mix (an old database
@@ -39,7 +40,8 @@ export const SETTINGS: readonly (readonly string[])[] = [
 ];
 
 type Env = Record<string, string | undefined>;
-const set = (v: string | undefined): v is string => v !== undefined && v !== '';
+/** A value is set when it holds more than white space (philobiblos#33: " " next to an old name would open a folder named " "). */
+const set = (v: string | undefined): v is string => v !== undefined && v.trim() !== '';
 type Warn = (message: string) => void;
 
 let warned = false;

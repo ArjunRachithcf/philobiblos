@@ -73,6 +73,20 @@ describe('SHELF_* (until 0.2.0)', () => {
     expect(loadConfig({ PHILOBIBLOS_MODE: 'homerslab', PHILOBIBLOS_ORIGIN: 'https://b.example.org', PHILOBIBLOS_EDGE_IDENTITY: 'homerslab-v1', PHILOBIBLOS_TRUSTED_PROXY: '10.0.0.2', SHELF_SEALING_KEY: SECRET, PHILOBIBLOS_SEALING_KEY: '' }).sealingKey).toEqual({ value: SECRET });
   });
 
+  it('a value of white space only is no value either (philobiblos#33): the old name still wins, and alone it is refused', () => {
+    for (const blank of [' ', '\t', ' \n ']) {
+      expect(loadConfig({ SHELF_DATA_DIR: '/srv/d', PHILOBIBLOS_DATA_DIR: blank })).toMatchObject({ dataDir: '/srv/d', dbFile: '/srv/d/shelf.sqlite' });
+      expect(loadConfig({ SHELF_DB_FILE: '/srv/d/shelf.sqlite', PHILOBIBLOS_DB_FILE: blank }).dbFile).toBe('/srv/d/shelf.sqlite');
+      expect(loadConfig({ SHELF_SEALING_KEY: SECRET, PHILOBIBLOS_SEALING_KEY: blank }).sealingKey).toEqual({ value: SECRET });
+      expect(loadConfig({ PHILOBIBLOS_DATA_DIR: blank, PHILOBIBLOS_IN_IMAGE: '1' }).dataDir).toBe('/data');
+      for (const k of ['PHILOBIBLOS_DATA_DIR', 'PHILOBIBLOS_DB_FILE', 'PHILOBIBLOS_KEYS_DIR']) {
+        expect(() => loadConfig({ [k]: blank }), `${k}=${JSON.stringify(blank)}`).toThrow(new RegExp(`${k} is set but empty`));
+      }
+      // An old name of white space only is read from no more than an empty one.
+      expect(resolveEnv({ SHELF_DATA_DIR: blank, PHILOBIBLOS_IN_IMAGE: '1' }, () => {}).PHILOBIBLOS_DATA_DIR).toBe('/data');
+    }
+  });
+
   it('an empty old name is no value either: nothing is read from it, and no warning', () => {
     const said: string[] = [];
     expect(resolveEnv({ SHELF_DATA_DIR: '', PHILOBIBLOS_IN_IMAGE: '1' }, (m) => said.push(m)).PHILOBIBLOS_DATA_DIR).toBe('/data');
