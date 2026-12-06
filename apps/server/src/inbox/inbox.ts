@@ -408,6 +408,9 @@ function maybeTypedItem(db: Db, r: MailRow, p: Record<string, unknown>, entryId:
   // Against what answered mails count only: a mail still waiting decides nothing here, only whether a mail is held.
   const left = e ? entryLeft(db as unknown as Tx, e) : [];
   const o = e ? overlap(left, mine) : null;
+  // Nothing of the typed one fits the mail any more (another mail counts it now): the same would be 409, so it is not
+  // offered (answerTyped's own rule; philobiblos#70).
+  const gone = !o && mine.some((l) => l.bookId);
   // The copies the same would add: a line it cannot place waits in the Inbox after the answer, and is not one of them.
   const more = o?.rest.reduce((n, l) => n + (l.bookId ? l.qty : 0), 0) ?? 0;
   const found = mine.flatMap((m): Found[] => {
@@ -417,7 +420,7 @@ function maybeTypedItem(db: Db, r: MailRow, p: Record<string, unknown>, entryId:
   return {
     id: mailItemId(r.messageId), kind: 'maybe_typed_invoice', createdAt: r.seenAt, mail, found,
     title: e ? `Maybe the invoice typed on ${longDay(e.createdAt)}` : 'Maybe an invoice typed in already',
-    ...(e ? { typed: { entryId: e.id, createdAt: e.createdAt, number: e.number, shop: e.shop || null, totalC: left.reduce((n, l) => n + l.totalC, 0), ...(by ? { by: view(db, by) } : {}), ...(more ? { more } : {}), ...(o?.holds === 'part' ? { part: true as const } : {}) } } : {}),
+    ...(e ? { typed: { entryId: e.id, createdAt: e.createdAt, number: e.number, shop: e.shop || null, totalC: left.reduce((n, l) => n + l.totalC, 0), ...(by ? { by: view(db, by) } : {}), ...(more ? { more } : {}), ...(o?.holds === 'part' ? { part: true as const } : {}), ...(gone ? { gone: true as const } : {}) } } : {}),
   };
 }
 

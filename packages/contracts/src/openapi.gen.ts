@@ -1705,6 +1705,11 @@ export interface components {
                  * @constant
                  */
                 part?: true;
+                /**
+                 * @description nothing left of the typed invoice fits what is left of the mail (another mail was answered the same as it meanwhile; totalC is what is left of it): only another purchase can be answered, the same is 409 (philobiblos#70)
+                 * @constant
+                 */
+                gone?: true;
             };
             /** @description mail kinds: what Philobiblos knows of it. An unverified mail has its reason only. */
             mail?: {
