@@ -251,11 +251,15 @@ export function landProposals(db: Db, sentenceId: string, out: { themes: { name:
   });
 }
 
-/** The AI's reads of a person's sentences in the last 24 hours, and the ones waiting for it. */
-export function aiReadsToday(db: Db, personId: string, now = new Date()): number {
+/**
+ * The AI's reads of a person's sentences in the last 24 hours, and the ones waiting for it: only those shown (shownOf), as
+ * only those are read (waitingSentences); a hidden row (theirs from before they became a kid, or the adults' after) waits
+ * for nobody and keeps no one on plain matching (philobiblos#90).
+ */
+export function aiReadsToday(db: Db, p: Pick<Person, 'id' | 'role'>, now = new Date()): number {
   const day = new Date(now.getTime() - 86_400_000).toISOString();
-  const runs = db.select({ n: count() }).from(t.aiRun).where(and(eq(t.aiRun.job, 'readSentence'), eq(t.aiRun.personId, personId), gte(t.aiRun.startedAt, day))).get()?.n ?? 0;
-  const waiting = db.select({ n: count() }).from(t.sentence).where(and(eq(t.sentence.personId, personId), isNull(t.sentence.proposedAt))).get()?.n ?? 0;
+  const runs = db.select({ n: count() }).from(t.aiRun).where(and(eq(t.aiRun.job, 'readSentence'), eq(t.aiRun.personId, p.id), gte(t.aiRun.startedAt, day))).get()?.n ?? 0;
+  const waiting = db.select({ n: count() }).from(t.sentence).where(and(shownOf(p), isNull(t.sentence.proposedAt))).get()?.n ?? 0;
   return runs + waiting;
 }
 

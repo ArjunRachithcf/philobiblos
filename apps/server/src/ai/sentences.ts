@@ -48,7 +48,7 @@ export class SentenceAi {
 
   /** Whether a new sentence of this person waits for the AI (otherwise plain matching proposes at once). */
   reads(p: Person): boolean {
-    return this.modelFor(p) !== null && aiReadsToday(this.db, p.id, this.now()) < SENTENCE_AI_DAY;
+    return this.modelFor(p) !== null && aiReadsToday(this.db, p, this.now()) < SENTENCE_AI_DAY;
   }
 
   /** Reads the waiting sentences unless a pass is going (which then looks again). Resolves when none waits. */

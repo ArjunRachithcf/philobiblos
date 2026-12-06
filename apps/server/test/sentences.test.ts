@@ -296,6 +296,18 @@ describe('the AI: one person\'s sentence, in their own request only, as untruste
     expect(late).toMatchObject({ pending: false, proposedBy: 'match' });
     expect(b.requests.filter((r) => r.job === 'readSentence')).toHaveLength(SENTENCE_AI_DAY);
   });
+
+  it('hidden rows that wait for nobody never count toward the day\'s reads (philobiblos#90)', async () => {
+    const a = await app({ answer: answer() });
+    // Rows the AI never reads: an adult's written for Sam by Alex (shown to nobody while Sam is an adult), unread.
+    const at = new Date(Date.now() - 60_000).toISOString();
+    for (let i = 0; i < SENTENCE_AI_DAY + 5; i++) a.db.insert(t.sentence).values({ id: `s_hidden_${i}`, personId: 'p_sam', writtenBy: 'p_alex', text: `Hidden ${i}`, createdAt: at }).run();
+    const s = (await a.call(a.sam, 'POST', '/people/p_sam/sentences', { text: 'About history, read by the AI' })).json();
+    expect(s.pending).toBe(true);
+    const [read] = await a.settled(a.sam, 'p_sam');
+    expect(read).toMatchObject({ proposedBy: 'ai' });
+    expect(a.requests.filter((r) => r.job === 'readSentence')).toHaveLength(1);
+  });
 });
 
 describe('Claude: "what leaves" names the sentences, and an acceptance from before does not cover them', () => {
@@ -349,6 +361,35 @@ describe('Claude reads an adult\'s own sentences only with their own opt-in, and
     // Alex did not turn it on
     expect((await call(a.alex, 'POST', '/people/p_alex/sentences', { text: 'About markets' })).json()).toMatchObject({ pending: false, proposedBy: 'match' });
     expect(m.requests).toHaveLength(1);
+  });
+
+  it('turning it off while a sentence waits: that sentence is matched plainly, never sent to Claude (philobiblos#90)', async () => {
+    let release!: () => void;
+    const gate = new Promise<void>((r) => { release = r; });
+    const m = Object.assign(fakeModel(async (r, n) => { if (n === 1) await gate; return answer()(r, n); }), { provider: 'claude' as const });
+    const db = household();
+    db.update(t.person).set({ settingsJson: JSON.stringify({ sentencesToClaude: true }) }).where(eq(t.person.id, 'p_sam')).run();
+    const b = await buildApp(standalone(), db, { webauthn: fakeWebAuthn(), push: nowherePush, ai: { model: () => m } });
+    await b.app.ready();
+    open.push(b);
+    const sam = { cookie: sessionCookie(db, 'p_sam'), origin: ORIGIN };
+    const call = (method: 'GET' | 'POST' | 'PATCH', url: string, payload?: object) => b.app.inject({ method, url: `/api${url}`, headers: sam, ...(payload ? { payload } : {}) });
+    // The first is with Claude (held there); the second waits behind it.
+    expect((await call('POST', '/people/p_sam/sentences', { text: 'About history, the first' })).json().pending).toBe(true);
+    await vi.waitFor(() => expect(m.requests).toHaveLength(1));
+    const second = (await call('POST', '/people/p_sam/sentences', { text: `${SECRET}, the second` })).json();
+    expect(second.pending).toBe(true);
+    expect((await call('PATCH', '/settings', { person: { sentencesToClaude: false } })).statusCode).toBe(200);
+    release();
+    await vi.waitFor(async () => {
+      const r = (await call('GET', '/people/p_sam/sentences')).json() as { sentences: Sentence[] };
+      expect(r.sentences.every((x) => !x.pending)).toBe(true);
+    }, { timeout: 3000, interval: 10 });
+    const after = ((await call('GET', '/people/p_sam/sentences')).json() as { sentences: Sentence[] }).sentences.find((x) => x.id === second.id)!;
+    expect(after.proposedBy).toBe('match');
+    // Only the request already in flight went; the second sentence never did.
+    expect(m.requests).toHaveLength(1);
+    expect(m.requests.map((r) => r.user).join('\n')).not.toContain(SECRET_WORD);
   });
 
   it('a kid\'s sentence never goes to Claude, whatever the adults turned on; the runner refuses it too', async () => {
