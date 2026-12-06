@@ -676,6 +676,49 @@ test('this month: the shop\'s quote typed in, then an invoice imported as a CSV 
   done();
 });
 
+test('an invoice holding two mails\' books: asked about each mail in turn, and a line one mail could not place (philobiblos#70)', async () => {
+  const done = noForeignRequests(page, ORIGIN);
+  // Two invoices the bookshop mailed lately (invented), as the mail job keeps them: one with a line it could not place.
+  const db = new DatabaseSync(join(dataDir(SEEDED_PORT), 'shelf.sqlite'), { timeout: 5000 });
+  const now = new Date().toISOString();
+  const book = db.prepare("INSERT INTO book (id, title, authors_json, audience, norm_key, created_at) VALUES (?, ?, '[]', 'adult', ?, ?)");
+  book.run('b_e2e_lantern', 'The Lantern Keeper\'s Atlas', 'lantern', now);
+  book.run('b_e2e_cedar', 'Salt and Cedar', 'cedar', now);
+  const mail = db.prepare('INSERT INTO mail_seen (message_id, kind, parsed_json, parser_version, seen_at, auth_json, accepted) VALUES (?, \'invoice\', ?, \'m3d-1/invoice-1\', ?, \'{}\', 1)');
+  mail.run('<e2e-two-1@quillmere.example>', JSON.stringify({ invoiceNumber: '99007001', lines: [
+    { ean: null, title: 'The Lantern Keeper\'s Atlas', qty: 1, priceC: 1000, totalC: 1000, bookId: 'b_e2e_lantern' },
+    { ean: null, title: 'Small Rivers', qty: 1, priceC: 1200, totalC: 1200, bookId: null },
+  ] }), now);
+  mail.run('<e2e-two-2@quillmere.example>', JSON.stringify({ invoiceNumber: '99007002', lines: [
+    { ean: null, title: 'Salt and Cedar', qty: 1, priceC: 1500, totalC: 1500, bookId: 'b_e2e_cedar' },
+  ] }), now);
+  db.close();
+
+  await page.reload();
+  await page.getByRole('link', { name: 'This month' }).click();
+  // The month's order is invoiced (the test before): the card records an invoice only.
+  const card = page.getByRole('region', { name: 'Record a quote or an invoice' });
+  await card.getByRole('radio', { name: 'Import a CSV' }).click();
+  await card.getByLabel('Or paste it').fill('title,qty,price\nThe Lantern Keeper\'s Atlas,1,10.00\nA Map of Small Rivers,1,12.00\nSalt and Cedar,1,15.00\n');
+  await card.getByRole('button', { name: 'Record the invoice' }).click();
+  // The mail it holds most of first: its line it could not place may be the map.
+  const first = card.getByRole('group', { name: /^Does this invoice hold the one that came by mail on .*\? Its 1 other copy counts either way\. The 1 copy the mail named but Philobiblos could not place counts from this invoice either way\.$/ });
+  await expect(first).toBeFocused();
+  await expect(first.getByText(/recorded from this invoice either way, and the same invoice also takes it out of the Inbox\./)).toBeVisible();
+  await expectAccessible(page, 'this month, an invoice asked about a mail');
+  await first.getByRole('button', { name: 'It holds that invoice' }).click();
+  // Then the other mail, for what it holds beyond the first: another purchase is no reason to refuse it.
+  const second = card.getByRole('group', { name: /^Is this the invoice that came by mail on .*\?$/ });
+  await expect(second).toBeFocused();
+  await second.getByRole('button', { name: 'Another purchase' }).click();
+  await expect(card.getByText('Recorded.')).toBeVisible();
+  await expect(card.getByText(/^It holds the one that came by mail on .*: only the 2 copies beyond it are counted\.$/)).toBeVisible();
+  // The line the first mail could not place is settled: nothing of either mail waits in the Inbox.
+  const inbox = await (await page.request.get('/api/inbox?filter=mail')).json() as { items: { title: string }[] };
+  expect(inbox.items.map((x) => x.title).filter((x) => /9900700[12]/.test(x))).toEqual([]);
+  done();
+});
+
 test('the inbox, share tokens with their QR code, and phone shares (by token, by hand, through the share target)', async () => {
   const done = noForeignRequests(page, ORIGIN);
   // The bookshop's mail as the mail job keeps it (invented): an invoice with lines that matched no book, and a forgery.

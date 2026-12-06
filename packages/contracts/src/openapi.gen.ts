@@ -818,7 +818,7 @@ export interface paths {
         };
         get?: never;
         put?: never;
-        /** Add or skip one book of an item (its found[].index). Add, for `for` (a handle or `me`: yourself or a kid, never another adult): a share's or a quote's or shop line's book goes to their backlog; an invoice line's book becomes copies (owned; at most 20; its order line delivered) and, for someone named, goes on their to-read pile. The book is the one the line names (EAN, then title and author) or a new one. A notBook line, an eanUnreadable one, or one without a title can only be skipped. Once decided, decided. */
+        /** Add or skip one book of an item (its found[].index). Add, for `for` (a handle or `me`: yourself or a kid, never another adult): a share's or a quote's or shop line's book goes to their backlog; an invoice line's book becomes copies (owned; at most 20; its order line delivered) and, for someone named, goes on their to-read pile. The book is the one the line names (EAN, then title and author) or a new one. A notBook line, an eanUnreadable one, or one without a title can only be skipped. Once decided, decided. An invoice line a typed or imported invoice was answered to hold (the same, philobiblos#70) counts from that one: it is no longer in found, and deciding it is 409. */
         post: operations["decideFound"];
         delete?: never;
         options?: never;
@@ -1130,7 +1130,7 @@ export interface paths {
         /** Any adult: the invoices typed in or imported in the last 7 days (philobiblos#45), newest first, at most 50: when, the number and shop, the total, how many copies, who recorded it, and whether you may undo it (canUndo: you recorded it or are an admin, and it was recorded since undo exists; whether nothing has changed since is answered by the undo). */
         get: operations["listOrderEntries"];
         put?: never;
-        /** Any adult: an order's quote or an invoice typed in (lines) or imported from a CSV (csv), for any shop or none (philobiblos#27). It has the effects a verified mail of its kind has, and only those: an invoice's copies owned at the price paid (source manual), the line of the composed order each book was ordered in delivered and that order invoiced, a book nobody has added (for yourself or a kid: on their pile); a quote's lines of the month's composed order (drafted or quoted) quoted or unavailable, and the order quoted. Amounts in hundredths of the household's currency (a CSV's as written, 18.90). An invoice number counts once per shop, typed, imported or read from that shop's connector's mail. An invoice that may be a bookshop's mail counted in the last 30 days is asked about first (philobiblos#58): 409 with maybeMailed, then sent again with mailed (same: kept as the mail's duplicate, nothing counted; another: it counts); a dry run names it (maybeMailed) and asks nothing. One holding the mail's books and more, or part of them, is asked alike (philobiblos#64): same counts only the copies beyond the mail's; one holding two such mails' books is 409, to be recorded apart. Kept: book ids, quantities, amounts, the number and who recorded it, never the text typed. dryRun answers what it would do and changes nothing. */
+        /** Any adult: an order's quote or an invoice typed in (lines) or imported from a CSV (csv), for any shop or none (philobiblos#27). It has the effects a verified mail of its kind has, and only those: an invoice's copies owned at the price paid (source manual), the line of the composed order each book was ordered in delivered and that order invoiced, a book nobody has added (for yourself or a kid: on their pile); a quote's lines of the month's composed order (drafted or quoted) quoted or unavailable, and the order quoted. Amounts in hundredths of the household's currency (a CSV's as written, 18.90). An invoice number counts once per shop, typed, imported or read from that shop's connector's mail. An invoice that may be a bookshop's mail counted in the last 30 days is asked about first (philobiblos#58): 409 with maybeMailed, then sent again with mailed (same: kept as the mail's duplicate, nothing counted; another: it counts); a dry run names it (maybeMailed) and asks nothing. One holding the mail's books and more, or part of them, is asked alike (philobiblos#64): same counts only the copies beyond the mail's; what it holds beyond is asked about in turn when another mail fits it, and the same to that one too is 409, to be recorded apart; mailed carries an answer a mail (philobiblos#70). A line of the mail Philobiblos could not place may be a line of the entry with the same copies and total (philobiblos#70): asked about as one of the mail's, counted from the entry either way, and settled by the same (the Inbox no longer adds it). Kept: book ids, quantities, amounts, the number and who recorded it, never the text typed. dryRun answers what it would do and changes nothing. */
         post: operations["recordOrderEntry"];
         delete?: never;
         options?: never;
@@ -1831,13 +1831,13 @@ export interface components {
             /** @description A CSV (comma, semicolon or tab; RFC 4180 quoting; at most 100 rows, 20 columns, 1,000 characters a cell): a header row naming isbn (isbn13, ean), title, author, qty (quantity), price, available and for, in any order and case, then a row a book. Other columns are ignored and named back. price is an amount such as 18.90; available yes or no. */
             csv?: string;
             dryRun?: boolean;
-            /** @description an invoice: the answer to "Is this the invoice that came by mail on …?" (a 409 with maybeMailed), sent with the entry again (philobiblos#58). same: kept as the mail's duplicate, nothing counted but the copies it holds beyond the mail's (philobiblos#64); another: another purchase, it counts. An answer about another mail than the one that fits now is asked again (409; a dry run names it); same with no mail that fits is 409. */
+            /** @description an invoice: the answers so far to "Is this the invoice that came by mail on …?" (each a 409 with maybeMailed), one a mail, sent with the entry again (philobiblos#58, #70). same: kept as that mail's duplicate, nothing counted but the copies it holds beyond the mail's (philobiblos#64) and its lines the mail could not place (maybeMailed.unplaced); another: another purchase, and the next mail that fits it, if any, is asked about. The same to one mail asks about the next that fits what the entry holds beyond it; the same to that one too is 409, to be recorded apart (an entry stands for one mail). An answer about a mail that does not fit now is left aside, and the one that fits is asked about (409; a dry run names it); same with no mail that fits is 409. Two answers about one mail are 400. */
             mailed?: {
                 /** @description maybeMailed.mail */
                 mail: string;
                 /** @enum {unknown} */
                 answer: "same" | "another";
-            };
+            }[];
         };
         /** @description A bookshop's invoice mail counted in the last 30 days that a typed or imported invoice may be (philobiblos#58), or holds, or is part of (philobiblos#64): one holds every copy of the other, at the same total for the copies they share (the books' totals), and the entry's number (if any) is the mail's. */
         MaybeMailed: {
@@ -1851,10 +1851,12 @@ export interface components {
             /** @description the entry holds the mail's copies and this many more: the same counts only these */
             more?: number;
             /**
-             * @description the entry is part of the mail: the same counts nothing
+             * @description the entry is part of the mail: the same counts nothing (but its lines the mail could not place, unplaced)
              * @constant
              */
             part?: true;
+            /** @description copies of the mail's lines Philobiblos could not place that lines of the entry may be, the same copies at the same total (philobiblos#70): the entry counts them either way; the same also settles those lines of the mail, which the Inbox then no longer adds */
+            unplaced?: number;
         };
         EntryAsked: {
             /** @description "Is this the invoice that came by mail on 16 November 2026?", or why it is refused */
@@ -4406,7 +4408,7 @@ export interface operations {
                     "application/json": components["schemas"]["Error"];
                 };
             };
-            /** @description Decided already */
+            /** @description Decided already; a held mail not answered yet; or a line a typed invoice holds and counts (philobiblos#70) */
             409: {
                 headers: {
                     [name: string]: unknown;

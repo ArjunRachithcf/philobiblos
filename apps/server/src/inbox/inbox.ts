@@ -19,7 +19,7 @@ import type { Db } from '../db/open';
 import * as t from '../db/schema';
 import { actsFor, getPerson, household, view } from '../household/people';
 import { waitingSummary } from '../household/waiting';
-import { entryLeft, invoiceLines, invoiceOrders, mailEntries, mailItemId, mailLeft, matchBook, maybeTyped, overlap, receive, type Part } from '../mail/effects';
+import { entryLeft, invoiceLines, invoiceOrders, mailEntries, mailItemId, mailLeft, matchBook, maybeTyped, overlap, receive, settledLines, sharedOf, type Part } from '../mail/effects';
 import { MONTHS } from '../month/order-mail';
 import { norm } from '../seed/import';
 import { foundBooks, keptFiles, ownShare, shareAiNote, type ShareRow } from '../shares/shares';
@@ -111,8 +111,10 @@ function mailItem(db: Db, r: MailRow, decided: Map<number, string> | undefined):
   }
   const kind = LINES[r.kind];
   if (!kind || !Array.isArray(p.lines)) return null;
+  // An invoice's line a typed one was answered to hold is counted by it (philobiblos#70): nothing left to decide.
+  const settled = r.kind === 'invoice' ? settledLines(db as unknown as Tx, r) : new Set<number>();
   const found = (p.lines as Line[]).flatMap((l, index): Found[] => {
-    if (!l || typeof l !== 'object' || l.bookId || decided?.has(index)) return [];
+    if (!l || typeof l !== 'object' || l.bookId || decided?.has(index) || settled.has(index)) return [];
     return [{
       index, title: str(l.title), author: str(l.author, 200), ean: str(l.ean, 13), decided: null,
       ...(l.notBook === true ? { notBook: true } : {}), ...(l.eanUnreadable === true ? { eanUnreadable: true } : {}),
@@ -291,6 +293,10 @@ export function decide(db: Db, me: string, id: string, index: number, body: unkn
   if (db.select().from(t.inboxDecision).where(and(eq(t.inboxDecision.item, id), inArray(t.inboxDecision.idx, [index, -1]))).get()) throw new InboxError(409, 'decided already');
   // A mail held as maybe a typed invoice changes nothing, a line of it neither, until it is answered (philobiblos#64).
   if (it.kind === 'mail' && waitsForAnswer(it.row)) throw new InboxError(409, 'answer it first: the same invoice as the one typed, or another purchase');
+  // A line a typed invoice was answered to hold counts from that invoice (philobiblos#70): adding it would count it twice.
+  if (it.kind === 'mail' && it.row.kind === 'invoice' && settledLines(db as unknown as Tx, it.row).has(index)) {
+    throw new InboxError(409, 'an invoice typed in or imported holds this line, and counts it: nothing to decide');
+  }
 
   let book: { title: string | null; author: string | null; ean: string | null; notBook?: boolean; eanUnreadable?: boolean; invoice?: { qty: number; unitC: number; totalC: number; date: string | null; day: string | null; readAt: string } } | undefined;
   let shareId: string | null = null;
@@ -460,12 +466,15 @@ export function answerTyped(db: Db, me: string, id: string, body: unknown, now =
       // copies they share are kept, so the rest may be asked about as another entry, never counted twice.
       const e = tx.select().from(t.orderEntry).where(eq(t.orderEntry.id, entry)).get();
       // What answered mails count only (mail/effects.ts entryLeft): a mail still waiting counts nothing yet.
-      const o = e ? overlap(entryLeft(tx, e), mine) : null;
+      const left = e ? entryLeft(tx, e) : [];
+      const o = e ? overlap(left, mine) : null;
       // With copies of the mail left that the typed one no longer fits, the same would count them twice, or drop them.
       if (!o && mine.some((l) => l.bookId)) throw new InboxError(409, 'the typed invoice no longer fits this mail: answer another purchase, or check the typed one');
       if (typeof p.duplicateOf !== 'string') p.duplicateOf = `entry:${entry}`;
       const shared = p.shared && typeof p.shared === 'object' ? p.shared as Record<string, unknown> : {};
-      p.shared = { ...shared, [entry]: [...(Array.isArray(shared[entry]) ? shared[entry] : []), ...(o?.shared ?? [])] };
+      // A line of the mail Philobiblos could not place that the typed one holds (philobiblos#70) is settled with it: the
+      // typed one counted it, so the Inbox offers it no more (effects.ts settledLines).
+      p.shared = { ...shared, [entry]: [...(Array.isArray(shared[entry]) ? shared[entry] : []), ...(o ? sharedOf(o, left, mine, 'earlier') : [])] };
       count = o?.rest ?? [];
     } else {
       // Another purchase than that one: never asked about it again.

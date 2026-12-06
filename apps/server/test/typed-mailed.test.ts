@@ -358,7 +358,7 @@ describe('the answer, sent with the entry again: the same invoice (nothing new c
     await mailInvoice(db, '99001122');
     const mail = mailItemId(mailRow(db).messageId);
     const before = { copies: copies(db), order: order(db), offers: offers(db), reading: db.select().from(t.reading).all() };
-    const r = typed(db, { lines: [{ ...tide(), for: 'kid1' }], mailed: { mail, answer: 'same' } }, LATER);
+    const r = typed(db, { lines: [{ ...tide(), for: 'kid1' }], mailed: [{ mail, answer: 'same' }] }, LATER);
     expect(r).toMatchObject({ id: expect.any(String), dryRun: false, sameAsMail: { mail, number: '99001122', total: 1990 } });
     expect({ copies: copies(db), order: order(db), offers: offers(db), reading: db.select().from(t.reading).all() }).toEqual(before);
     expect(entries(db)).toMatchObject([{ id: r.id, duplicateOf: mailRow(db).messageId }]);
@@ -371,7 +371,7 @@ describe('the answer, sent with the entry again: the same invoice (nothing new c
   it('another purchase: it counts, as when no mail fits', async () => {
     const db = world();
     await mailInvoice(db, '99001122');
-    const r = typed(db, { mailed: { mail: mailItemId(mailRow(db).messageId), answer: 'another' } }, LATER);
+    const r = typed(db, { mailed: [{ mail: mailItemId(mailRow(db).messageId), answer: 'another' }] }, LATER);
     expect(r.sameAsMail).toBeUndefined();
     expect(copies(db)).toEqual([['b_tide', 'invoice', 'o_nov', 1990], ['b_tide', 'manual', null, 1990]]);
     expect(entries(db)[0]!.duplicateOf).toBeNull();
@@ -381,20 +381,24 @@ describe('the answer, sent with the entry again: the same invoice (nothing new c
     const db = world();
     await mailInvoice(db, '99001122');
     const mail = mailItemId(mailRow(db).messageId);
-    expect(askedOf(() => typed(db, { mailed: { mail: `m_${'0'.repeat(32)}`, answer: 'same' } }, LATER)).maybeMailed!.mail).toBe(mail);
-    for (const mailed of [{ mail, answer: 'maybe' }, { mail: 42, answer: 'same' }, { mail, answer: 'same', extra: 1 }, 'same', null]) {
+    expect(askedOf(() => typed(db, { mailed: [{ mail: `m_${'0'.repeat(32)}`, answer: 'same' }] }, LATER)).maybeMailed!.mail).toBe(mail);
+    // One answer a mail, in a list (philobiblos#70): the single answer of before, an empty list, two answers about one
+    // mail or more than ten are refused too.
+    const many = Array.from({ length: 11 }, (_, i) => ({ mail: `m_${i.toString(16).padStart(32, '0')}`, answer: 'another' }));
+    for (const mailed of [[{ mail, answer: 'maybe' }], [{ mail: 42, answer: 'same' }], [{ mail, answer: 'same', extra: 1 }], ['same'], 'same', null,
+      { mail, answer: 'same' }, [], [{ mail, answer: 'same' }, { mail, answer: 'another' }], many]) {
       expectError(() => typed(db, { mailed }, LATER), EntryError, 400);
     }
     expect(entries(db)).toHaveLength(0);
     const none = world();
-    expectError(() => typed(none, { mailed: { mail, answer: 'same' } }, LATER), EntryError, 409, /no mail/);
-    expect(typed(none, { mailed: { mail, answer: 'another' } }, LATER).id).toBeDefined();
+    expectError(() => typed(none, { mailed: [{ mail, answer: 'same' }] }, LATER), EntryError, 409, /no mail/);
+    expect(typed(none, { mailed: [{ mail, answer: 'another' }] }, LATER).id).toBeDefined();
   });
 
   it('a dry run with an answer about another mail names the one that fits (200), and asks nothing', async () => {
     const db = world();
     await mailInvoice(db, '99001122');
-    const r = typed(db, { dryRun: true, mailed: { mail: `m_${'0'.repeat(32)}`, answer: 'same' } }, LATER);
+    const r = typed(db, { dryRun: true, mailed: [{ mail: `m_${'0'.repeat(32)}`, answer: 'same' }] }, LATER);
     expect(r).toMatchObject({ dryRun: true, maybeMailed: { mail: mailItemId(mailRow(db).messageId) } });
     expect(r.sameAsMail).toBeUndefined();
     expect(entries(db)).toHaveLength(0);
@@ -404,7 +408,7 @@ describe('the answer, sent with the entry again: the same invoice (nothing new c
     const db = world();
     db.update(t.order).set({ status: 'quoted' }).where(eq(t.order.id, 'o_nov')).run();
     const quote = { kind: 'quote', month: '2026-11', lines: [{ isbn: '9780000000002', price: 1990 }] };
-    expectError(() => recordEntry(db, 'p_alex', { ...quote, mailed: { mail: `m_${'0'.repeat(32)}`, answer: 'same' } }, LATER), EntryError, 400, /mailed/);
+    expectError(() => recordEntry(db, 'p_alex', { ...quote, mailed: [{ mail: `m_${'0'.repeat(32)}`, answer: 'same' }] }, LATER), EntryError, 400, /mailed/);
     expect(recordEntry(db, 'p_alex', quote, LATER).id).toBeDefined();
   });
 });
@@ -414,7 +418,7 @@ describe('with #57: a duplicate of a mail and the undo, the hand-over and a mail
     const db = world();
     await mailInvoice(db, '99001122');
     const mail = mailItemId(mailRow(db).messageId);
-    const r = typed(db, { mailed: { mail, answer: 'same' } }, LATER);
+    const r = typed(db, { mailed: [{ mail, answer: 'same' }] }, LATER);
     const before = { copies: copies(db), order: order(db), offers: offers(db) };
     expect(recentEntries(db, 'p_alex', LATER)).toMatchObject([{ id: r.id, copies: 0, sameAsMail: true, canUndo: true }]);
     undoEntry(db, 'p_alex', r.id!, LATER);
@@ -435,7 +439,7 @@ describe('with #57: a duplicate of a mail and the undo, the hand-over and a mail
   it('a mail read after an entry kept as another mail\'s duplicate never waits as maybe that entry (it stands for the first mail)', async () => {
     const db = world();
     await mailInvoice(db, '99001122');
-    typed(db, { mailed: { mail: mailItemId(mailRow(db).messageId), answer: 'same' } }, LATER);
+    typed(db, { mailed: [{ mail: mailItemId(mailRow(db).messageId), answer: 'same' }] }, LATER);
     await mailInvoice(db, '99001133', { uid: 2, at: new Date(LATER.getTime() + 3600_000) });
     expect(parsed(db).maybeTyped).toBeUndefined();
     expect(copies(db)).toHaveLength(2);
@@ -447,7 +451,7 @@ describe('with #57: a duplicate of a mail and the undo, the hand-over and a mail
     await mailInvoice(db, '99001122');
     const mail = mailItemId(mailRow(db).messageId);
     expect(askedOf(() => typed(db, {}, LATER)).maybeMailed!.mail).toBe(mail);
-    typed(db, { mailed: { mail, answer: 'same' } }, LATER);
+    typed(db, { mailed: [{ mail, answer: 'same' }] }, LATER);
     undoEntry(db, 'p_alex', wrong.id!, LATER);
     expect(copies(db)).toEqual([['b_tide', 'invoice', 'o_nov', 1990]]);
     expect(order(db)).toMatchObject({ status: 'invoiced', invoicedC: 1990 });
@@ -473,10 +477,10 @@ describe('POST /orders/entries, asked about a mail', () => {
 
   it('a kid has no access, another origin and a share token are refused: no question asked, nothing recorded', async () => {
     expect((await post(as('p_kid1'), body())).statusCode).toBe(403);
-    expect((await post(as('p_kid1'), body({ mailed: { mail, answer: 'another' } }))).statusCode).toBe(403);
-    expect((await post(as('p_alex', 'https://evil.example'), body({ mailed: { mail, answer: 'another' } }))).statusCode).toBe(403);
+    expect((await post(as('p_kid1'), body({ mailed: [{ mail, answer: 'another' }] }))).statusCode).toBe(403);
+    expect((await post(as('p_alex', 'https://evil.example'), body({ mailed: [{ mail, answer: 'another' }] }))).statusCode).toBe(403);
     const { token } = createShareToken(db, 'p_alex', 'iPhone');
-    expect((await post({ authorization: `Bearer ${token}`, origin: ORIGIN }, body({ mailed: { mail, answer: 'another' } }))).statusCode).toBe(401);
+    expect((await post({ authorization: `Bearer ${token}`, origin: ORIGIN }, body({ mailed: [{ mail, answer: 'another' }] }))).statusCode).toBe(401);
     expect(entries(db)).toHaveLength(0);
   });
 
@@ -484,7 +488,7 @@ describe('POST /orders/entries, asked about a mail', () => {
     const asked = await post(as('p_alex'), body());
     expect(asked.statusCode).toBe(409);
     expect(asked.json()).toEqual({ error: 'Is this the invoice that came by mail on 16 November 2026?', maybeMailed: { mail, cameOn: '2026-11-16T00:00:00.000Z', number: '99001122', total: 1990 } });
-    const res = await post(as('p_sam'), body({ mailed: { mail, answer: 'same' } }));
+    const res = await post(as('p_sam'), body({ mailed: [{ mail, answer: 'same' }] }));
     expect(res.statusCode).toBe(201);
     expect(res.json()).toMatchObject({ sameAsMail: { mail } });
     expect(copies(db)).toHaveLength(1);
@@ -504,10 +508,10 @@ describe('typed after its mail, holding the mail\'s books and more, or part of t
     expect(e.message).toBe('Does this invoice hold the one that came by mail on 16 November 2026? Its 1 other copy counts either way.');
     expect(e.maybeMailed).toEqual({ mail, cameOn: '2026-11-16T00:00:00.000Z', number: '99001122', total: 1990, more: 1 });
     expect({ copies: copies(db), order: order(db), offers: offers(db) }).toEqual(before);
-    const dry = typed(db, { ...body, dryRun: true, mailed: { mail, answer: 'same' } }, LATER);
+    const dry = typed(db, { ...body, dryRun: true, mailed: [{ mail, answer: 'same' }] }, LATER);
     expect(dry).toMatchObject({ dryRun: true, sameAsMail: { mail, more: 1 } });
     expect({ copies: copies(db), order: order(db), entries: entries(db) }).toEqual({ copies: before.copies, order: before.order, entries: [] });
-    const r = typed(db, { ...body, mailed: { mail, answer: 'same' } }, LATER);
+    const r = typed(db, { ...body, mailed: [{ mail, answer: 'same' }] }, LATER);
     expect(r).toMatchObject({ sameAsMail: { mail, number: '99001122', total: 1990, more: 1 }, total: 3190 });
     expect(copies(db)).toEqual([['b_hedgehog', 'manual', 'o_nov', 1200], ['b_tide', 'invoice', 'o_nov', 1990]]);
     expect(order(db)).toMatchObject({ status: 'invoiced', invoicedC: 3190 });
@@ -525,7 +529,7 @@ describe('typed after its mail, holding the mail\'s books and more, or part of t
   it('another purchase counts every book, as before', async () => {
     const db = world();
     await mailInvoice(db, '99001122');
-    typed(db, { lines: [tide(), hedgehog()], mailed: { mail: mailItemId(mailRow(db).messageId), answer: 'another' } }, LATER);
+    typed(db, { lines: [tide(), hedgehog()], mailed: [{ mail: mailItemId(mailRow(db).messageId), answer: 'another' }] }, LATER);
     expect(copies(db)).toEqual([['b_hedgehog', 'manual', 'o_nov', 1200], ['b_tide', 'invoice', 'o_nov', 1990], ['b_tide', 'manual', null, 1990]]);
   });
 
@@ -535,7 +539,7 @@ describe('typed after its mail, holding the mail\'s books and more, or part of t
     const mail = mailItemId(mailRow(db).messageId);
     const body = { lines: [tide(), { title: 'A Map of Small Rivers', author: 'Ines Varga', qty: 1, price: 1500 }] };
     expect(askedOf(() => typed(db, body, LATER)).maybeMailed).toMatchObject({ mail, more: 1 });
-    const r = typed(db, { ...body, mailed: { mail, answer: 'same' } }, LATER);
+    const r = typed(db, { ...body, mailed: [{ mail, answer: 'same' }] }, LATER);
     const added = r.lines[1]!;
     expect(added).toMatchObject({ new: true, title: 'A Map of Small Rivers' });
     expect(copies(db)).toEqual([[added.bookId, 'manual', null, 1500], ['b_tide', 'invoice', 'o_nov', 1990]].sort());
@@ -546,7 +550,7 @@ describe('typed after its mail, holding the mail\'s books and more, or part of t
     await mailInvoice(db, '99001122');
     const mail = mailItemId(mailRow(db).messageId);
     expect(askedOf(() => typed(db, { lines: [tide({ qty: 3 })] }, LATER)).message).toMatch(/Its 2 other copies count either way/);
-    typed(db, { lines: [tide({ qty: 3 })], mailed: { mail, answer: 'same' } }, LATER);
+    typed(db, { lines: [tide({ qty: 3 })], mailed: [{ mail, answer: 'same' }] }, LATER);
     expect(copies(db)).toEqual([['b_tide', 'invoice', 'o_nov', 1990], ['b_tide', 'manual', null, 1990], ['b_tide', 'manual', null, 1990]]);
   });
 
@@ -559,25 +563,57 @@ describe('typed after its mail, holding the mail\'s books and more, or part of t
       const e = askedOf(() => typed(db, {}, LATER));
       expect(e.message).toBe('Is this invoice part of the one that came by mail on 16 November 2026?');
       expect(e.maybeMailed).toEqual({ mail, cameOn: '2026-11-16T00:00:00.000Z', number: '99001122', total: 3190, part: true });
-      const got = typed(db, { mailed: { mail, answer: 'same' } }, LATER);
+      const got = typed(db, { mailed: [{ mail, answer: 'same' }] }, LATER);
       expect(got.sameAsMail).toMatchObject({ mail, part: true });
       expect({ copies: copies(db), order: order(db), offers: offers(db) }).toEqual(before);
       expect(recentEntries(db, 'p_alex', LATER)).toMatchObject([{ copies: 0, sameAsMail: true }]);
     }
   });
 
-  it('two mails\' books in one invoice: refused (409, no question), to be recorded apart; a dry run says so too', async () => {
-    const db = world();
-    await mailInvoice(db, '99001122');
-    await mailInvoice(db, '99001133', { uid: 2, at: new Date(NOW.getTime() + 90 * 60_000), rows: [HEDGEHOG_ROW] });
+  it('two mails\' books in one invoice: asked about each mail in turn, an answer a mail (philobiblos#70); the same to both is refused, to be recorded apart', async () => {
+    const two = async () => {
+      const db = world();
+      await mailInvoice(db, '99001122');
+      const tideMail = mailItemId(mailRow(db).messageId);
+      await mailInvoice(db, '99001133', { uid: 2, at: new Date(NOW.getTime() + 90 * 60_000), rows: [HEDGEHOG_ROW] });
+      return { db, tideMail, hedgehogMail: mailItemId(mailRow(db).messageId) };
+    };
+    const body = { lines: [tide(), hedgehog()] };
+    const { db, tideMail, hedgehogMail } = await two();
     const before = copies(db);
+    // Of two that hold as many copies, the newer is asked about first; a dry run names it and refuses nothing.
+    expect(askedOf(() => typed(db, body, LATER)).maybeMailed).toMatchObject({ mail: hedgehogMail, more: 1 });
+    expect(typed(db, { ...body, dryRun: true }, LATER).maybeMailed).toMatchObject({ mail: hedgehogMail });
+    // The same to the first: the second is asked about, for what is beyond the first.
+    const second = askedOf(() => typed(db, { ...body, mailed: [{ mail: hedgehogMail, answer: 'same' }] }, LATER));
+    expect(second.maybeMailed).toMatchObject({ mail: tideMail, total: 1990 });
+    expect(second.maybeMailed).not.toHaveProperty('more');
+    expect(typed(db, { ...body, dryRun: true, mailed: [{ mail: hedgehogMail, answer: 'same' }] }, LATER).maybeMailed).toMatchObject({ mail: tideMail });
+    // The same to both: refused, dry run or not (an entry stands for one mail).
     for (const extra of [{}, { dryRun: true }]) {
-      const e = askedOf(() => typed(db, { lines: [tide(), hedgehog()], ...extra }, LATER));
+      const e = askedOf(() => typed(db, { ...body, ...extra, mailed: [{ mail: hedgehogMail, answer: 'same' }, { mail: tideMail, answer: 'same' }] }, LATER));
       expect(e.message).toMatch(/books of two invoices that came by mail \(on 16 November 2026 and 16 November 2026\): record the books of each apart/);
       expect(e.maybeMailed).toBeUndefined();
     }
     expect(copies(db)).toEqual(before);
     expect(entries(db)).toHaveLength(0);
+    // The same to one, another purchase to the other: the other's book counts again, the first's never.
+    const r = typed(db, { ...body, mailed: [{ mail: tideMail, answer: 'another' }, { mail: hedgehogMail, answer: 'same' }] }, LATER);
+    expect(r.sameAsMail).toMatchObject({ mail: hedgehogMail, more: 1 });
+    expect(copies(db)).toEqual([...before, ['b_tide', 'manual', null, 1990]].sort());
+
+    // Another purchase to the first asked: the next mail that fits the whole invoice is asked about, never refused.
+    const b = await two();
+    const next = askedOf(() => typed(b.db, { ...body, mailed: [{ mail: b.hedgehogMail, answer: 'another' }] }, LATER));
+    expect(next.maybeMailed).toMatchObject({ mail: b.tideMail, more: 1 });
+    typed(b.db, { ...body, mailed: [{ mail: b.hedgehogMail, answer: 'another' }, { mail: b.tideMail, answer: 'same' }] }, LATER);
+    expect(copies(b.db)).toEqual([...before, ['b_hedgehog', 'manual', null, 1200]].sort());
+    const tideKey = b.db.select().from(t.mailSeen).all().find((m) => mailItemId(m.messageId) === b.tideMail)!.messageId;
+    expect(entries(b.db)).toMatchObject([{ duplicateOf: tideKey }]);
+    // Another purchase to both: everything counts.
+    const c = await two();
+    typed(c.db, { ...body, mailed: [{ mail: c.hedgehogMail, answer: 'another' }, { mail: c.tideMail, answer: 'another' }] }, LATER);
+    expect(copies(c.db)).toEqual([...before, ['b_hedgehog', 'manual', null, 1200], ['b_tide', 'manual', null, 1990]].sort());
   });
 
   it('the mail it holds most of is asked about before a newer one it holds less of', async () => {
@@ -683,7 +719,7 @@ describe('one purchase split over three records: the third is asked about what i
   it('mailed A; typed A+B (the same: B counted); then mailed B: held as maybe the typed one', async () => {
     const db = world();
     await mailInvoice(db, '99001122');
-    const r = typed(db, { lines: [tide(), hedgehog()], mailed: { mail: mailItemId(mailRow(db).messageId), answer: 'same' } }, LATER);
+    const r = typed(db, { lines: [tide(), hedgehog()], mailed: [{ mail: mailItemId(mailRow(db).messageId), answer: 'same' }] }, LATER);
     await mailInvoice(db, '99001133', { uid: 2, at: later(150), rows: [HEDGEHOG_ROW] });
     expect(parsed(db)).toMatchObject({ maybeTyped: r.id });
     answer(db, 'same');
@@ -694,10 +730,10 @@ describe('one purchase split over three records: the third is asked about what i
     const db = world();
     await mailInvoice(db, '99001122', { rows: [TIDE_ROW, HEDGEHOG_ROW] });
     const mail = mailItemId(mailRow(db).messageId);
-    typed(db, { mailed: { mail, answer: 'same' } }, LATER);
+    typed(db, { mailed: [{ mail, answer: 'same' }] }, LATER);
     const e = askedOf(() => typed(db, { lines: [hedgehog()] }, LATER));
     expect(e.maybeMailed).toEqual({ mail, cameOn: '2026-11-16T00:00:00.000Z', number: '99001122', total: 1200 });
-    typed(db, { lines: [hedgehog()], mailed: { mail, answer: 'same' } }, LATER);
+    typed(db, { lines: [hedgehog()], mailed: [{ mail, answer: 'same' }] }, LATER);
     expect(copies(db)).toEqual([['b_hedgehog', 'invoice', 'o_nov', 1200], ['b_tide', 'invoice', 'o_nov', 1990]]);
     // Wholly counted as the two entries: typed once more, it is not asked about.
     expect(typed(db, { lines: [hedgehog()] }, LATER).id).toBeDefined();
@@ -790,7 +826,7 @@ describe('what is left, read as it was compared (philobiblos#64, second review)'
     const db = world();
     await mailInvoice(db, '99001122', { rows: TWO_PRICES });
     const mail = mailItemId(mailRow(db).messageId);
-    typed(db, { lines: [tide({ price: 2000 })], mailed: { mail, answer: 'same' } }, LATER);
+    typed(db, { lines: [tide({ price: 2000 })], mailed: [{ mail, answer: 'same' }] }, LATER);
     expect(askedOf(() => typed(db, { lines: [tide({ price: 1000 })] }, LATER)).maybeMailed).toMatchObject({ mail, total: 1000 });
     expect(typed(db, { lines: [tide({ price: 2000 })] }, LATER).id).toBeDefined();
   });
@@ -799,19 +835,19 @@ describe('what is left, read as it was compared (philobiblos#64, second review)'
     const db = world();
     await mailInvoice(db, '99001122', { rows: [['9780000000002', 'The Long Tide of Markets', '3 ST', '3.33', '10.00 CHF', '2.6 %']] });
     const mail = mailItemId(mailRow(db).messageId);
-    typed(db, { lines: [tide({ price: 333 })], mailed: { mail, answer: 'same' } }, LATER);
+    typed(db, { lines: [tide({ price: 333 })], mailed: [{ mail, answer: 'same' }] }, LATER);
     // The two copies left, the same ones (not "part of" the mail).
     expect(askedOf(() => typed(db, { lines: [tide({ qty: 2, price: 333 })] }, LATER)).maybeMailed).toEqual({ mail, cameOn: '2026-11-16T00:00:00.000Z', number: '99001122', total: 667 });
     // One of them, two cents off the share left (3.34 then 3.32 of 10.00): the cent carried over, and this one's.
     const one = world();
     await mailInvoice(one, '99001122', { rows: [['9780000000002', 'The Long Tide of Markets', '3 ST', '3.33', '10.00 CHF', '2.6 %']] });
     const m1 = mailItemId(mailRow(one).messageId);
-    typed(one, { lines: [tide({ price: 334 })], mailed: { mail: m1, answer: 'same' } }, LATER);
+    typed(one, { lines: [tide({ price: 334 })], mailed: [{ mail: m1, answer: 'same' }] }, LATER);
     expect(askedOf(() => typed(one, { lines: [tide({ price: 332 })] }, LATER)).maybeMailed).toMatchObject({ mail: m1, part: true });
     // A split that came out exact carries no cent: a cent off the copy left is another price.
     const exact = world();
     await mailInvoice(exact, '99001122', { rows: [['9780000000002', 'The Long Tide of Markets', '2 ST', '10.00', '20.00 CHF', '2.6 %']] });
-    typed(exact, { lines: [tide({ price: 1000 })], mailed: { mail: mailItemId(mailRow(exact).messageId), answer: 'same' } }, LATER);
+    typed(exact, { lines: [tide({ price: 1000 })], mailed: [{ mail: mailItemId(mailRow(exact).messageId), answer: 'same' }] }, LATER);
     expect(typed(exact, { lines: [tide({ price: 1001 })] }, LATER).id).toBeDefined();
   });
 
@@ -917,5 +953,180 @@ describe('a mail still waiting decides only whether another is held, never what 
     answerTyped(db, 'p_sam', at(db, 1), { answer: 'same' }, LATER);
     expect(tides(db)).toBe(2);
     expect(copies(db).filter((c) => c[0] === 'b_hedgehog')).toHaveLength(1);
+  });
+});
+
+// A shop's mail with a line Philobiblos cannot place, and the same invoice typed in full (philobiblos#70): the mail's
+// unplaced line may be any line of the typed one with the same copies and total, so it is asked about; the typed one
+// counts that line either way (the mail never did), and the same settles the mail's line, so the Inbox never adds it again.
+describe('a mail line Philobiblos could not place, and the same invoice typed in full (philobiblos#70)', () => {
+  const MAP = { title: 'A Map of Small Rivers', author: 'Ines Varga', qty: 1, price: 1200 };
+  // Typed first, under a title the shop's mail does not use (else the mail's line names the book the typed one added).
+  const RIVERS = { title: 'Small Rivers: A Map', author: 'Ines Varga', qty: 1, price: 1200 };
+  const BOATS_ROW = ['9780000000033', 'Paper Boats', '1 ST', '8.00', '8.00 CHF', '2.6 %'];
+  const mapCopies = (db: W) => copies(db).filter((c) => c[0] !== 'b_tide' && c[0] !== 'b_hedgehog');
+  const lineOf = (db: W, mail: string) => items(db).find((x) => x.id === mail)?.found.map((f) => f.index) ?? [];
+  const answer = (db: W, a: 'same' | 'another') => answerTyped(db, 'p_sam', mailItemId(mailRow(db).messageId), { answer: a }, NOW);
+
+  it('mailed first: the typed one is asked about; the same counts the line from it and settles the mail\'s, which the Inbox no longer adds', async () => {
+    const db = world();
+    // The unplaced line first in the mail: what is settled is the mail's line by its place, not the typed one's.
+    await mailInvoice(db, '99001122', { rows: [UNPLACED_ROW, TIDE_ROW] });
+    const mail = mailItemId(mailRow(db).messageId);
+    expect(lineOf(db, mail)).toEqual([0]);
+    const before = copies(db);
+    const body = { lines: [tide(), MAP] };
+    const e = askedOf(() => typed(db, body, LATER));
+    expect(e.message).toBe('Is this the invoice that came by mail on 16 November 2026? The 1 copy the mail named but Philobiblos could not place counts from this invoice either way.');
+    expect(e.maybeMailed).toEqual({ mail, cameOn: '2026-11-16T00:00:00.000Z', number: '99001122', total: 3190, unplaced: 1 });
+    expect(copies(db)).toEqual(before);
+    const r = typed(db, { ...body, mailed: [{ mail, answer: 'same' }] }, LATER);
+    expect(r.sameAsMail).toMatchObject({ mail, unplaced: 1 });
+    expect(r.sameAsMail).not.toHaveProperty('more');
+    // The tide once (the mail's), the map once (the typed one's).
+    expect(copies(db)).toEqual([...before, [r.lines[1]!.bookId, 'manual', null, 1200]].sort());
+    expect(recentEntries(db, 'p_alex', LATER)).toMatchObject([{ id: r.id, copies: 1, sameAsMail: true }]);
+    // The mail's line is settled: not in the Inbox, and adding or skipping it is refused.
+    expect(lineOf(db, mail)).toEqual([]);
+    for (const action of ['add', 'skip']) expectError(() => decide(db, 'p_sam', mail, 0, { action }, LATER), InboxError, 409, /holds this line/);
+    expect(mapCopies(db)).toHaveLength(1);
+    // Neither is left to ask about: typed again, it counts at once.
+    expect(typed(db, { lines: [tide(), MAP] }, LATER).sameAsMail).toBeUndefined();
+    expect(mapCopies(db)).toHaveLength(2);
+  });
+
+  it('mailed first, the line added from the Inbox before typing: it is that book, so the same counts nothing twice', async () => {
+    const db = world();
+    await mailInvoice(db, '99001122', { rows: [TIDE_ROW, UNPLACED_ROW] });
+    const mail = mailItemId(mailRow(db).messageId);
+    decide(db, 'p_sam', mail, 1, { action: 'add' }, LATER);
+    const before = copies(db);
+    expect(mapCopies(db)).toHaveLength(1);
+    // Typed by its ISBN, the book the Inbox added (the mail named no author).
+    const lines = [tide(), { ...MAP, isbn: '9780000000026' }];
+    const e = askedOf(() => typed(db, { lines }, LATER));
+    expect(e.message).toBe('Is this the invoice that came by mail on 16 November 2026?');
+    expect(e.maybeMailed).not.toHaveProperty('unplaced');
+    typed(db, { lines, mailed: [{ mail, answer: 'same' }] }, LATER);
+    expect(copies(db)).toEqual(before);
+  });
+
+  it('mailed first, another purchase: the typed one counts all of it, and the mail\'s line still waits in the Inbox', async () => {
+    const db = world();
+    await mailInvoice(db, '99001122', { rows: [TIDE_ROW, UNPLACED_ROW] });
+    const mail = mailItemId(mailRow(db).messageId);
+    typed(db, { lines: [tide(), MAP], mailed: [{ mail, answer: 'another' }] }, LATER);
+    expect(copies(db).filter((c) => c[0] === 'b_tide')).toHaveLength(2);
+    expect(mapCopies(db)).toHaveLength(1);
+    expect(lineOf(db, mail)).toEqual([1]);
+  });
+
+  it('undone, the typed one gives the mail\'s line back to the Inbox, where it can be added', async () => {
+    const db = world();
+    await mailInvoice(db, '99001122', { rows: [TIDE_ROW, UNPLACED_ROW] });
+    const mail = mailItemId(mailRow(db).messageId);
+    const before = copies(db);
+    const r = typed(db, { lines: [tide(), MAP], mailed: [{ mail, answer: 'same' }] }, LATER);
+    undoEntry(db, 'p_alex', r.id!, LATER);
+    expect(copies(db)).toEqual(before);
+    expect(lineOf(db, mail)).toEqual([1]);
+    decide(db, 'p_sam', mail, 1, { action: 'add' }, LATER);
+    expect(mapCopies(db)).toHaveLength(1);
+  });
+
+  it('part of the mail: a line it holds is settled, another unplaced line of the mail still waits in the Inbox', async () => {
+    const db = world();
+    await mailInvoice(db, '99001122', { rows: [TIDE_ROW, UNPLACED_ROW, BOATS_ROW] });
+    const mail = mailItemId(mailRow(db).messageId);
+    const e = askedOf(() => typed(db, { lines: [tide(), MAP] }, LATER));
+    expect(e.message).toBe('Is this invoice part of the one that came by mail on 16 November 2026? The 1 copy the mail named but Philobiblos could not place counts from this invoice either way.');
+    expect(e.maybeMailed).toMatchObject({ mail, part: true, unplaced: 1, total: 3990 });
+    typed(db, { lines: [tide(), MAP], mailed: [{ mail, answer: 'same' }] }, LATER);
+    expect(copies(db).filter((c) => c[0] === 'b_tide')).toHaveLength(1);
+    expect(mapCopies(db)).toHaveLength(1);
+    expect(lineOf(db, mail)).toEqual([2]);
+  });
+
+  it('two unplaced lines at two prices: each settled by the typed line of its own total', async () => {
+    const db = world();
+    await mailInvoice(db, '99001122', { rows: [TIDE_ROW, ['9780000000033', 'Paper Boats', '1 ST', '20.00', '20.00 CHF', '2.6 %'], UNPLACED_ROW] });
+    const mail = mailItemId(mailRow(db).messageId);
+    const lines = [tide(), MAP, { title: 'Paper Boats of the Commons', author: 'Ines Varga', qty: 1, price: 2000 }];
+    expect(askedOf(() => typed(db, { lines }, LATER)).maybeMailed).toMatchObject({ mail, unplaced: 2 });
+    const r = typed(db, { lines, mailed: [{ mail, answer: 'same' }] }, LATER);
+    const shared = (JSON.parse(entries(db)[0]!.undoJson!) as { shared: unknown[] }).shared;
+    expect(shared).toEqual([
+      { bookId: 'b_tide', qty: 1, totalC: 1990 },
+      { bookId: r.lines[2]!.bookId, qty: 1, totalC: 2000, line: 1 },
+      { bookId: r.lines[1]!.bookId, qty: 1, totalC: 1200, line: 2 },
+    ]);
+    expect(lineOf(db, mail)).toEqual([]);
+  });
+
+  it('what a typed one settles is out of what is left of the mail: the rest of it is asked about as itself', async () => {
+    const db = world();
+    await mailInvoice(db, '99001122', { rows: [TIDE_ROW, HEDGEHOG_ROW, UNPLACED_ROW] });
+    const mail = mailItemId(mailRow(db).messageId);
+    typed(db, { lines: [tide(), MAP], mailed: [{ mail, answer: 'same' }] }, LATER);
+    // Left of the mail: the hedgehog only (the tide shared, the map's line settled), so the hedgehog typed is the same.
+    const e = askedOf(() => typed(db, { lines: [hedgehog()] }, LATER));
+    expect(e.message).toBe('Is this the invoice that came by mail on 16 November 2026?');
+    expect(e.maybeMailed).toEqual({ mail, cameOn: '2026-11-16T00:00:00.000Z', number: '99001122', total: 1200 });
+  });
+
+  it('typed first, then mailed: held as maybe the typed one; the same counts nothing again and settles the mail\'s line', async () => {
+    const db = world();
+    const e = typed(db, { lines: [tide(), RIVERS] });
+    const before = copies(db);
+    await mailInvoice(db, '99001122', { rows: [TIDE_ROW, UNPLACED_ROW] });
+    const mail = mailItemId(mailRow(db).messageId);
+    expect(parsed(db)).toMatchObject({ maybeTyped: e.id });
+    expect(copies(db)).toEqual(before);
+    expect(items(db).find((x) => x.id === mail)).toMatchObject({ kind: 'maybe_typed_invoice', typed: { entryId: e.id, totalC: 3190 } });
+    answer(db, 'same');
+    expect(copies(db)).toEqual(before);
+    expect(parsed(db)).toMatchObject({ duplicateOf: `entry:${e.id}`, shared: { [e.id!]: [{ bookId: 'b_tide', qty: 1, totalC: 1990 }, { bookId: e.lines[1]!.bookId, qty: 1, totalC: 1200, line: 1 }] } });
+    expect(lineOf(db, mail)).toEqual([]);
+    expectError(() => decide(db, 'p_sam', mail, 1, { action: 'add' }, LATER), InboxError, 409, /holds this line/);
+    // Nothing of either is left to ask about: the same books typed again count at once.
+    expect(typed(db, { lines: [tide(), RIVERS] }, LATER).sameAsMail).toBeUndefined();
+  });
+
+  it('typed first, then mailed, another purchase: the mail counts its books, and its line waits in the Inbox', async () => {
+    const db = world();
+    typed(db, { lines: [tide(), RIVERS] });
+    await mailInvoice(db, '99001122', { rows: [TIDE_ROW, UNPLACED_ROW] });
+    answer(db, 'another');
+    expect(copies(db).filter((c) => c[0] === 'b_tide')).toHaveLength(2);
+    expect(lineOf(db, mailItemId(mailRow(db).messageId))).toEqual([1]);
+  });
+
+  it('a wildcard is the same copies at the same total, beside a book both name: otherwise nothing is asked', async () => {
+    const cases: [string, Record<string, unknown>[], string[][]][] = [
+      ['another price', [tide(), { ...MAP, price: 1500 }], [TIDE_ROW, UNPLACED_ROW]],
+      ['another quantity', [tide(), { ...MAP, qty: 2, price: 600 }], [TIDE_ROW, UNPLACED_ROW]],
+      ['no book both name', [hedgehog()], [UNPLACED_ROW]],
+      ['no book both name, typed as a new book', [MAP], [UNPLACED_ROW]],
+    ];
+    for (const [what, lines, r] of cases) {
+      const db = world();
+      await mailInvoice(db, '99001122', { rows: r });
+      const got = typed(db, { lines }, LATER);
+      expect(got.id, what).toBeDefined();
+      expect(got.sameAsMail, what).toBeUndefined();
+    }
+    // Typed first alike: the mail counts at once.
+    const db = world();
+    typed(db, { lines: [hedgehog()] });
+    await mailInvoice(db, '99001122', { rows: [UNPLACED_ROW] });
+    expect(parsed(db).maybeTyped).toBeUndefined();
+  });
+
+  it('a named copy is never taken by a wildcard: the tide typed twice, mailed once beside an unplaced line of its price', async () => {
+    const db = world();
+    await mailInvoice(db, '99001122', { rows: [TIDE_ROW, ['9780000000026', 'A Map of Small Rivers', '1 ST', '19.90', '19.90 CHF', '2.6 %']] });
+    const mail = mailItemId(mailRow(db).messageId);
+    // The typed tides: one is the mail's tide, the other may be its unplaced line (same copies, same total).
+    expect(askedOf(() => typed(db, { lines: [tide({ qty: 1 }), tide({ qty: 1 })] }, LATER)).maybeMailed).toMatchObject({ mail, unplaced: 1 });
   });
 });
