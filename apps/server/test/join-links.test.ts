@@ -246,7 +246,8 @@ describe('one answer, and one timing, for every link that does not open', () => 
         for (const [what, token, remote] of all) (ms[what] ??= []).push((await timed(url, token, remote)).ms);
       }
       const medians = Object.entries(ms).map(([what, xs]) => [what, xs.sort((x, y) => x - y)[1]!] as const);
-      for (const [what, m] of medians) expect(m, `${url} ${what}`).toBeGreaterThanOrEqual(FLOOR - 1);
+      // The floor is a floor: the wait is rounded up and checked again (philobiblos#84), so never under it.
+      for (const [what, m] of medians) expect(m, `${url} ${what}`).toBeGreaterThanOrEqual(FLOOR);
       const spread = Math.max(...medians.map((x) => x[1])) - Math.min(...medians.map((x) => x[1]));
       expect(spread, `${url}: ${JSON.stringify(medians)}`).toBeLessThan(FLOOR);
     }
