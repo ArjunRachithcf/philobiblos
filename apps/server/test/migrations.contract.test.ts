@@ -137,6 +137,8 @@ describe('upgrades', () => {
       { id: 'p_alex', name: 'Alex', role: 'admin', handle: null }, { id: 'p_kid1', name: 'Kid 1', role: 'kid', handle: null },
     ]);
     expect(client.prepare('SELECT person_id, book_id, status FROM reading').all()).toEqual([{ person_id: 'p_alex', book_id: 'b_tide', status: 'reading' }]);
+    // Everyone from before slice 5 has had their first visit (philobiblos#34): it opens only for people who come after.
+    expect(client.prepare('SELECT id FROM person WHERE first_visit_at IS NULL').all()).toEqual([]);
     // M0's token shape can never sign in again: 0008 revokes it (it is neither live nor counted).
     expect(client.prepare('SELECT id, revoked_at IS NOT NULL AS revoked FROM share_token').all()).toEqual([{ id: 'st1', revoked: 1 }]);
     expect(client.pragma('foreign_key_check')).toEqual([]);

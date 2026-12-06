@@ -87,7 +87,8 @@ export function importSeed(db: Db, dir: string, now = new Date().toISOString()):
       const id = ulid();
       const taken = h.handle ? tx.select({ id: t.person.id }).from(t.person).where(eq(t.person.handle, h.handle)).get() : undefined;
       const handle = h.handle && !taken ? h.handle : suggestHandle(tx as unknown as Db, h.name);
-      tx.insert(t.person).values({ id, name: h.name, role: h.role, handle, birthYear: h.birthYear ?? null, settingsJson: '{}' }).run();
+      // An imported person comes with their books and ideas: their first visit is behind them (Settings reopens it).
+      tx.insert(t.person).values({ id, name: h.name, role: h.role, handle, birthYear: h.birthYear ?? null, settingsJson: '{}', firstVisitAt: new Date().toISOString() }).run();
       personId.set(h.name, id);
       c.people++;
     }

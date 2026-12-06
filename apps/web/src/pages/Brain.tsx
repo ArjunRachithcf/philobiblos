@@ -20,7 +20,7 @@ const emptyLayers = (i: Idea) => LAYERS.filter(([l]) => !layerOf(i, l).books?.le
 /** A gap: a new idea, or an empty layer something on the backlog would fill. */
 const hasGap = (i: Idea) => i.isNew || emptyLayers(i).some(([l]) => layerOf(i, l).next);
 const inView = (i: Idea, v: View) => v === 'all' || (v === 'focus' ? Boolean(i.focus) : hasGap(i));
-const tagOf = (i: Idea) => i.isNew ? 'New idea' : i.focus ? `Focus · ${MOVE[i.focus] ?? i.focus}` : i.readCount >= 3 ? 'Dense' : 'Growing';
+const tagOf = (i: Idea) => i.theme ? 'Your theme · only you see it' : i.isNew ? 'New idea' : i.focus ? `Focus · ${MOVE[i.focus] ?? i.focus}` : i.readCount >= 3 ? 'Dense' : 'Growing';
 
 export function Brain({ me, go }: { me: Me; go: (to: string) => void }) {
   const adults = (me.household ?? []).filter((p) => p.role !== 'kid');
@@ -56,7 +56,7 @@ export function Brain({ me, go }: { me: Me; go: (to: string) => void }) {
         </div>
         {error && <Notice kind="error">{error}</Notice>}
         {!brain ? <p className="sr-only" role="status">Loading</p> : !ideas.length ? (
-          <Notice kind="info" title="No ideas yet.">{own ? 'Mark a book read in your library and its ideas appear here.' : `${name} has not finished a book with ideas yet.`}</Notice>
+          <Notice kind="info" title="No ideas yet.">{own ? 'Mark a book read in your library, or pick themes (Settings, the first visit), and they appear here.' : `${name} has not finished a book with ideas yet.`}</Notice>
         ) : (
           <>
             <div className="brain-top">

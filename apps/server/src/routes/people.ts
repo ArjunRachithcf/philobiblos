@@ -15,6 +15,7 @@ import { clearSessionCookies } from '../auth/cookie';
 import { endAllSessions, isFresh } from '../auth/sessions';
 import { HouseholdError, addPerson, adminView, editPerson, getPerson, household, removePerson, view, type PersonInput } from '../household/people';
 import { approve, decline, waitingPeople } from '../household/waiting';
+import { firstVisitOpen } from '../knowledge/themes';
 import { Limiter } from '../shares/tokens';
 
 /** Approvals and declines an admin may make: 30 in 10 minutes. */
@@ -126,6 +127,8 @@ export async function peopleRoutes(app: FastifyInstance, cfg: Config, db: Db) {
 
   app.get('/me', async (req) => ({
     person: view(db, getPerson(db, req.caller!.personId)!),
+    // Your first visit is open until you finish or skip it (knowledge/themes.ts): the app shows it on the way in.
+    firstVisitOpen: firstVisitOpen(getPerson(db, req.caller!.personId)!),
     // Admin-only fields (adminView) in an admin's list only; every other person view is view()'s.
     household: household(db).map((p) => (req.caller!.role === 'admin' ? adminView : view)(db, p)),
     mode: cfg.mode,

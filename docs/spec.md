@@ -32,7 +32,8 @@ Philobiblos plans and buys. It is not an ebook reader or a daily reading log; Ka
 - **Themes and ideas**: an adult's picked theme is an idea in their own brain, confirmed by them, with no books yet
   (shown as a gap). It stays private to them: not in the shared vocabulary, and nobody else sees, merges or renames
   it until they share it. It counts at once as confirmed; the weight it carries in §6's scores comes with new rows in
-  `contracts/scoring-vectors.json` (philobiblos#34 slice 5), and until then it changes no score.
+  `contracts/scoring-vectors.json` (after philobiblos#34 slice 5, which stores themes and weighs none), and until then
+  it changes no score. Sharing a theme comes later too.
 - **Visibility**: owned and read books are the household's; a person's themes, ideas, takeaways and sentences are theirs
   unless they share them.
 - **Adults** each have their own brain, picks and reading status. One shared monthly budget.
@@ -46,7 +47,7 @@ Philobiblos plans and buys. It is not an ebook reader or a daily reading log; Ka
 | **Book** | A work (title, authors, ISBN when known, language, fiction or not, audience adult or kids, price estimate, cover cached locally) |
 | **Copy** | A household owns a book: source (order, invoice, manual), date, price paid |
 | **Reading** | One person's status for a book: to_read, reading, read, abandoned; finished date; optional takeaway (one line) |
-| **Idea** | A node in an adult's brain ("Markets and value"). Shared vocabulary across the household, per-person density |
+| **Idea** | A node in an adult's brain ("Markets and value"). Shared vocabulary across the household, per-person density. A person's picked or typed theme is an idea in their own brain but not part of the shared vocabulary: nobody else sees, merges or renames it until they share it |
 | **BookIdea** | A book contributes to an idea at a **layer**: intro, core, deep, counterpoint. Proposed by the AI, confirmed or not |
 | **Theme** | A kids' emotional theme (14, see §7; a kids' book has 1–2), or an adult's theme from the starter list (about 30) or typed by them. Picked themes count at once |
 | **Sentence** | A free sentence a person writes about what they feel and want to read; private; matched to themes and titles as proposals |

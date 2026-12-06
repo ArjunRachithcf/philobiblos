@@ -5,7 +5,7 @@ import { ulid } from 'ulid';
 import type { Db } from '../db/open';
 import * as t from '../db/schema';
 import { actsFor, getPerson, household } from '../household/people';
-import { norm } from '../seed/import';
+import { findOrAddBook } from '../books/add';
 import { candidateId, parseCandidateId } from './backlog';
 
 export class BacklogError extends Error {
@@ -44,20 +44,13 @@ export function addToBacklog(db: Db, me: string, body: unknown, now = new Date()
   mayChange(db, me, target.id);
 
   const iso = now.toISOString();
-  let bookId = (isbn ? db.select().from(t.book).where(eq(t.book.isbn13, isbn)).get()?.id : undefined)
-    ?? db.select().from(t.book).where(eq(t.book.normKey, `${norm(title)}|${norm(author ?? '')}`)).get()?.id;
-  db.transaction((tx) => {
-    if (!bookId) {
-      bookId = ulid();
-      tx.insert(t.book).values({
-        id: bookId, title, authorsJson: JSON.stringify(author ? [author] : []), isbn13: isbn,
-        audience: target.role === 'kid' ? 'kids' : 'adult', normKey: `${norm(title)}|${norm(author ?? '')}`, createdAt: iso,
-      }).run();
-    }
-    const r = tx.insert(t.candidate).values({ personId: target.id, bookId, origin: 'manual', addedAt: iso, touchedAt: iso }).onConflictDoNothing().run();
+  const bookId = db.transaction((tx) => {
+    const { id } = findOrAddBook(tx as unknown as Db, { title, author, isbn }, target.role === 'kid' ? 'kids' : 'adult', now);
+    const r = tx.insert(t.candidate).values({ personId: target.id, bookId: id, origin: 'manual', addedAt: iso, touchedAt: iso }).onConflictDoNothing().run();
     if (r.changes === 0) throw new BacklogError(409, 'already in that backlog');
+    return id;
   });
-  return candidateId(target.id, bookId!);
+  return candidateId(target.id, bookId);
 }
 
 export type BulkAction = 'not_for_me' | 'snooze' | 'reopen' | 'add_to_month';

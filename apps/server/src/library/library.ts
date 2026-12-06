@@ -12,6 +12,7 @@ import * as t from '../db/schema';
 import { getPerson, view, type Person } from '../household/people';
 import { countedTags, type Reader } from '../knowledge/tags';
 import { personSettings } from './settings';
+import { findOrAddBook } from '../books/add';
 
 type S = components['schemas'];
 export type Status = S['Reading']['status'] & string;
@@ -169,4 +170,45 @@ export function setReading(db: Db, viewerId: string, personId: string, bookId: s
   };
   db.insert(t.reading).values(row).onConflictDoUpdate({ target: [t.reading.personId, t.reading.bookId], set: row }).run();
   return { status: row.status, feedback: row.feedback, takeaway: row.takeaway, finishedAt: row.finishedAt };
+}
+
+const ISBN13 = /^97[89]\d{10}$/;
+const line = (v: unknown, name: string, max: number, required: boolean): string | null => {
+  if (v === undefined || v === null || (v === '' && !required)) {
+    if (required) throw new LibraryError(400, `${name} is required`);
+    return null;
+  }
+  if (typeof v !== 'string' || !v.trim() || v.trim().length > max || /[\p{Cc}\u2028\u2029]/u.test(v)) throw new LibraryError(400, `${name}: 1 to ${max} characters on one line`);
+  return v.trim();
+};
+
+/**
+ * POST /people/{id}/read-books (the first visit): a book they have read, by its title (and author or ISBN if known):
+ * the household's book of that name, or a new one, marked read. When they finished it is not known (no date). Your own,
+ * and a kid's by an adult; never another adult's (403, as for their readings).
+ */
+export function addReadBook(db: Db, viewerId: string, personId: string, body: unknown, now = new Date()): { book: S['BookRef']; reading: S['Reading'] } {
+  const viewer = getPerson(db, viewerId);
+  const p = getPerson(db, personId);
+  if (!viewer || !p) throw new LibraryError(404, 'no such person');
+  if (!canChange(viewer, p)) throw new LibraryError(403, 'only they change their own reading');
+  if (!body || typeof body !== 'object' || Array.isArray(body)) throw new LibraryError(400, 'a JSON object is needed');
+  const b = body as Record<string, unknown>;
+  for (const k of Object.keys(b)) if (!['title', 'author', 'isbn13'].includes(k)) throw new LibraryError(400, `unknown field ${k}`);
+  const title = line(b.title, 'title', 300, true)!;
+  const author = line(b.author, 'author', 200, false);
+  const isbn = line(b.isbn13, 'isbn13', 13, false);
+  if (isbn && !ISBN13.test(isbn)) throw new LibraryError(400, 'isbn13: 13 digits starting 978 or 979');
+  return db.transaction((tx) => {
+    const { id } = findOrAddBook(tx as unknown as Db, { title, author, isbn }, p.role === 'kid' ? 'kids' : 'adult', now);
+    const before = tx.select().from(t.reading).where(and(eq(t.reading.personId, p.id), eq(t.reading.bookId, id))).get();
+    // Read already: as it was (its date kept). Otherwise read now, finished at a time nobody knows.
+    if (before?.status !== 'read') {
+      const row = { personId: p.id, bookId: id, status: 'read' as const, feedback: before?.feedback ?? null, takeaway: before?.takeaway ?? null, finishedAt: null, updatedAt: now.toISOString() };
+      tx.insert(t.reading).values(row).onConflictDoUpdate({ target: [t.reading.personId, t.reading.bookId], set: row }).run();
+    }
+    const r = tx.select().from(t.reading).where(and(eq(t.reading.personId, p.id), eq(t.reading.bookId, id))).get()!;
+    const book = tx.select().from(t.book).where(eq(t.book.id, id)).get()!;
+    return { book: bookRef(book), reading: { status: r.status, feedback: r.feedback, takeaway: r.takeaway, finishedAt: r.finishedAt } };
+  });
 }

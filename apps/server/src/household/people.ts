@@ -130,13 +130,16 @@ export function editPerson(db: Db, id: string, patch: Partial<PersonInput>): Per
 
 /**
  * Kids never sign in: becoming one ends every session and removes every passkey, link and device (here and under
- * HomersLab, household/waiting.ts). Nor do they get notifications (push/push.ts checks the role at each send too).
+ * HomersLab, household/waiting.ts), and their own themes, which a kid's adults would otherwise see. Nor do they get
+ * notifications (push/push.ts checks the role at each send too).
  */
 export function becameKid(db: Db, id: string): void {
   db.delete(t.session).where(eq(t.session.personId, id)).run();
   db.delete(t.passkey).where(eq(t.passkey.personId, id)).run();
   db.delete(t.invite).where(eq(t.invite.personId, id)).run();
   db.delete(t.pushSubscription).where(eq(t.pushSubscription.personId, id)).run();
+  // Their themes were private to them (knowledge/themes.ts); a kid's are every adult's to see, so they go.
+  db.delete(t.theme).where(eq(t.theme.personId, id)).run();
 }
 
 /** An admin's open invites, gone when the admin is removed or stops being one. */

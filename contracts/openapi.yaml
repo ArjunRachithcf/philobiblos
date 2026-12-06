@@ -167,6 +167,42 @@ paths:
       operationId: removePerson
       summary: 'Admins, standalone: remove a person with their readings, passkeys and sessions'
       responses: { '401': { $ref: '#/components/responses/Unauthorized' }, '403': { $ref: '#/components/responses/Forbidden' }, '204': { description: Removed }, '404': { description: No such person, content: { application/json: { schema: { $ref: '#/components/schemas/Error' } } } }, '409': { description: 'Not yourself, not the last admin; or managed by HomersLab', content: { application/json: { schema: { $ref: '#/components/schemas/Error' } } } } }
+  /people/{personId}/first-visit:
+    parameters: [{ name: personId, in: path, required: true, schema: { type: string } }]
+    get:
+      tags: [household]
+      operationId: getFirstVisit
+      summary: 'The first visit (ADR 0011, philobiblos#34 slice 5): whether it is open, the person''s themes and their starter list (an adult''s, or a kid''s age band''s), named in the household''s language (PHILOBIBLOS_LOCALE; English where a file leaves a name out). Your own, and a kid''s (adults run it for kids); another adult''s is 404, as an unknown person.'
+      responses: { '401': { $ref: '#/components/responses/Unauthorized' }, '403': { $ref: '#/components/responses/Forbidden' }, '200': { description: OK, content: { application/json: { schema: { $ref: '#/components/schemas/FirstVisit' } } } }, '404': { description: 'No such person, or another adult', content: { application/json: { schema: { $ref: '#/components/schemas/Error' } } } } }
+    put:
+      tags: [household]
+      operationId: setFirstVisit
+      summary: 'Closes the first visit (`open: false`: finished or skipped alike; a skipped one leaves an empty, working app) or opens it again (Settings). Your own, and a kid''s; another adult''s is 404.'
+      requestBody: { required: true, content: { application/json: { schema: { type: object, required: [open], additionalProperties: false, properties: { open: { type: boolean } } } } } }
+      responses: { '401': { $ref: '#/components/responses/Unauthorized' }, '403': { $ref: '#/components/responses/Forbidden' }, '200': { description: OK, content: { application/json: { schema: { type: object, required: [open], properties: { open: { type: boolean } } } } } }, '400': { description: Bad request, content: { application/json: { schema: { $ref: '#/components/schemas/Error' } } } }, '404': { description: 'No such person, or another adult', content: { application/json: { schema: { $ref: '#/components/schemas/Error' } } } } }
+  /people/{personId}/themes:
+    parameters: [{ name: personId, in: path, required: true, schema: { type: string } }]
+    post:
+      tags: [household]
+      operationId: pickTheme
+      summary: 'Picks a starter theme (`starter`: a key of the person''s list, adults'' or kids'') or types one (`name`; a starter theme''s name, in the household''s language or English, is that theme). It counts at once and stays private to its owner (a kid''s: to the household''s adults): not in the shared vocabulary, never seen, merged or renamed by anyone else; it changes no score until scoring vectors weigh it. A theme they have already answers 200 as it is. At most 60 a person (409). Your own, and a kid''s; another adult''s is 404.'
+      requestBody: { required: true, content: { application/json: { schema: { type: object, minProperties: 1, maxProperties: 1, additionalProperties: false, properties: { starter: { type: string, maxLength: 40 }, name: { type: string, minLength: 1, maxLength: 60 } } } } } }
+      responses: { '401': { $ref: '#/components/responses/Unauthorized' }, '403': { $ref: '#/components/responses/Forbidden' }, '201': { description: Picked, content: { application/json: { schema: { $ref: '#/components/schemas/Theme' } } } }, '200': { description: 'Theirs already', content: { application/json: { schema: { $ref: '#/components/schemas/Theme' } } } }, '400': { description: Bad request, content: { application/json: { schema: { $ref: '#/components/schemas/Error' } } } }, '404': { description: 'No such person, or another adult', content: { application/json: { schema: { $ref: '#/components/schemas/Error' } } } }, '409': { description: 'At most 60 themes a person', content: { application/json: { schema: { $ref: '#/components/schemas/Error' } } } } }
+  /people/{personId}/themes/{themeId}:
+    parameters: [{ name: personId, in: path, required: true, schema: { type: string } }, { name: themeId, in: path, required: true, schema: { type: string } }]
+    delete:
+      tags: [household]
+      operationId: removeTheme
+      summary: 'Unpicks a theme. Your own, and a kid''s; anyone else''s is 404, as an unknown one.'
+      responses: { '401': { $ref: '#/components/responses/Unauthorized' }, '403': { $ref: '#/components/responses/Forbidden' }, '204': { description: Removed }, '404': { description: No such theme, content: { application/json: { schema: { $ref: '#/components/schemas/Error' } } } } }
+  /people/{personId}/read-books:
+    parameters: [{ name: personId, in: path, required: true, schema: { type: string } }]
+    post:
+      tags: [library]
+      operationId: addReadBook
+      summary: 'The first visit''s read books (imports come with slice 6): a book by its title (and author or ISBN when known), the household''s book of that name or a new one, marked read with no finished date; one read already is left as it is. Your own, and a kid''s; another adult''s is 404.'
+      requestBody: { required: true, content: { application/json: { schema: { type: object, required: [title], additionalProperties: false, properties: { title: { type: string, minLength: 1, maxLength: 300 }, author: { type: [string, 'null'], maxLength: 200 }, isbn13: { type: [string, 'null'], pattern: '^97[89]\d{10}$' } } } } } }
+      responses: { '401': { $ref: '#/components/responses/Unauthorized' }, '403': { $ref: '#/components/responses/Forbidden' }, '201': { description: Marked read, content: { application/json: { schema: { type: object, required: [book, reading], properties: { book: { $ref: '#/components/schemas/BookRef' }, reading: { $ref: '#/components/schemas/Reading' } } } } } }, '400': { description: Bad request, content: { application/json: { schema: { $ref: '#/components/schemas/Error' } } } }, '404': { description: 'No such person, or another adult', content: { application/json: { schema: { $ref: '#/components/schemas/Error' } } } } }
   /people/{personId}/invites:
     parameters: [{ name: personId, in: path, required: true, schema: { type: string } }]
     post:
@@ -261,7 +297,7 @@ paths:
     get:
       tags: [brain]
       operationId: getBrain
-      summary: 'An adult''s ideas (read books per layer, the best open candidate per layer) and the edges between ideas. Every adult may look; kids have an emotional map instead (404).'
+      summary: 'An adult''s ideas (read books per layer, the best open candidate per layer) and the edges between ideas. Every adult may look; kids have an emotional map instead (404). Your own brain also holds your themes (ADR 0011: `theme`, a gap with no books yet); nobody else''s answer has them.'
       responses: { '404': { description: 'No such person, or a kid', content: { application/json: { schema: { $ref: '#/components/schemas/Error' } } } }, '401': { $ref: '#/components/responses/Unauthorized' }, '403': { $ref: '#/components/responses/Forbidden' }, '200': { description: Ideas, layers, edges, content: { application/json: { schema: { $ref: '#/components/schemas/Brain' } } } } }
   /proposals:
     get:
@@ -293,14 +329,20 @@ paths:
       summary: 'A person confirms a new idea the AI proposed for a book (it becomes an idea, or the existing one of that name, with the book confirmed in it), moves it to another layer (which confirms it), or rejects it (no idea is made). Same privacy as links; 409 once decided.'
       requestBody: { required: true, content: { application/json: { schema: { type: object, minProperties: 1, additionalProperties: false, properties: { state: { enum: [confirmed, rejected] }, layer: { $ref: '#/components/schemas/Layer' } } } } } }
       responses: { '400': { description: Bad request, content: { application/json: { schema: { $ref: '#/components/schemas/Error' } } } }, '404': { description: No such proposal, content: { application/json: { schema: { $ref: '#/components/schemas/Error' } } } }, '409': { description: Already decided, content: { application/json: { schema: { $ref: '#/components/schemas/Error' } } } }, '401': { $ref: '#/components/responses/Unauthorized' }, '403': { $ref: '#/components/responses/Forbidden' }, '200': { description: OK, content: { application/json: { schema: { type: object, required: [state, layer], properties: { state: { enum: [confirmed, rejected] }, layer: { $ref: '#/components/schemas/Layer' }, idea: { type: object, required: [id, name], properties: { id: {type: string}, name: {type: string} } } } } } } } }
+  /ideas:
+    get:
+      tags: [brain]
+      operationId: listIdeas
+      summary: 'The shared vocabulary of idea names (ADR 0005; merged ideas left out), and your own themes apart. Another person''s themes are never in it: a picked or typed theme is not part of the vocabulary until its owner shares it (ADR 0011).'
+      responses: { '401': { $ref: '#/components/responses/Unauthorized' }, '403': { $ref: '#/components/responses/Forbidden' }, '200': { description: OK, content: { application/json: { schema: { type: object, required: [ideas, themes], properties: { ideas: { type: array, items: { $ref: '#/components/schemas/IdeaRef' } }, themes: { type: array, description: 'your own themes only', items: { $ref: '#/components/schemas/IdeaRef' } } } } } } } }
   /ideas/{ideaId}:
     parameters: [{ name: ideaId, in: path, required: true, schema: {type: string} }]
     patch:
       tags: [brain]
       operationId: editIdea
-      summary: 'Rename an idea, or merge it into another (the household''s shared vocabulary, ADR 0005): either name or mergeInto. Any adult may merge; a merge changes no book''s rows (it decides nothing, private proposals stay their owner''s) and is logged for an admin''s undo.'
+      summary: 'Rename an idea, or merge it into another (the household''s shared vocabulary, ADR 0005): either name or mergeInto. Any adult may merge; a merge changes no book''s rows (it decides nothing, private proposals stay their owner''s) and is logged for an admin''s undo. A person''s own theme (ADR 0011) is renamed, or merged into another of their themes, by its owner only (an adult for a kid''s); for anyone else it is 404, word for word as an unknown id, and no idea merges into it.'
       requestBody: { required: true, content: { application/json: { schema: { type: object, minProperties: 1, maxProperties: 1, additionalProperties: false, properties: { name: { type: string, minLength: 1, maxLength: 60 }, mergeInto: {type: string} } } } } }
-      responses: { '400': { description: Bad request, content: { application/json: { schema: { $ref: '#/components/schemas/Error' } } } }, '404': { description: No such idea, content: { application/json: { schema: { $ref: '#/components/schemas/Error' } } } }, '409': { description: Another idea has that name, content: { application/json: { schema: { $ref: '#/components/schemas/Error' } } } }, '401': { $ref: '#/components/responses/Unauthorized' }, '403': { $ref: '#/components/responses/Forbidden' }, '200': { description: 'The idea (after a merge, the one it went into)', content: { application/json: { schema: { type: object, required: [id, name], properties: { id: {type: string}, name: {type: string} } } } } } }
+      responses: { '400': { description: Bad request, content: { application/json: { schema: { $ref: '#/components/schemas/Error' } } } }, '404': { description: 'No such idea (or another person''s theme)', content: { application/json: { schema: { $ref: '#/components/schemas/Error' } } } }, '409': { description: Another idea has that name, content: { application/json: { schema: { $ref: '#/components/schemas/Error' } } } }, '401': { $ref: '#/components/responses/Unauthorized' }, '403': { $ref: '#/components/responses/Forbidden' }, '200': { description: 'The idea (after a merge, the one it went into)', content: { application/json: { schema: { type: object, required: [id, name], properties: { id: {type: string}, name: {type: string} } } } } } }
   /ideas/merges:
     get:
       tags: [brain]
@@ -484,7 +526,7 @@ components:
             orderTo: { type: [string, 'null'], description: 'where Compose writes unless Settings names another address' }
             markup: { type: boolean, description: 'schema.org Order and Invoice markup (JSON-LD) in its signed mail counts: an order''s lines are kept, an invoice makes copies' }
     Money: { type: integer, description: 'hundredths of the household''s currency (HouseholdMoney), 0 to 1,000,000,000,000 (10,000,000,000 of any currency: arithmetic''s ceiling, not a typo guard). Hundredths are a fixed scale, not the currency''s minor unit: in a currency without decimals an amount is whole units (a multiple of 100), written and typed without decimals (HouseholdMoney.digits: the server''s Intl count for the currency); one an admin sets that is not is refused (400). In a currency with three decimals, amounts are still hundredths: one written with a thousandth is refused, never rounded' }
-    Me: { type: object, properties: { person: { $ref: '#/components/schemas/Person' }, household: { type: array, items: { $ref: '#/components/schemas/Person' } }, mode: { enum: [homerslab, standalone] }, money: { $ref: '#/components/schemas/HouseholdMoney' } } }
+    Me: { type: object, properties: { person: { $ref: '#/components/schemas/Person' }, firstVisitOpen: { type: boolean, description: 'your first visit (ADR 0011) is open: not finished or skipped yet' }, household: { type: array, items: { $ref: '#/components/schemas/Person' } }, mode: { enum: [homerslab, standalone] }, money: { $ref: '#/components/schemas/HouseholdMoney' } } }
     HouseholdMoney:
       type: object
       required: [currency, unknownPrice, priceLimits, digits]
@@ -567,6 +609,17 @@ components:
         nextBroaden: { type: [object, 'null'], properties: { month: {type: string}, idea: {type: string}, bookId: {type: string} } }
         order: { oneOf: [ { $ref: '#/components/schemas/Order' }, { type: 'null' } ] }
     Layer: { enum: [intro, core, deep, counterpoint] }
+    Theme: { type: object, required: [id, name, starter], properties: { id: {type: string}, name: { type: string, description: 'a starter theme''s in the household''s language; a typed one as typed' }, starter: { type: [string, 'null'], description: 'its key in the starter list; null: typed' } } }
+    FirstVisit:
+      type: object
+      required: [person, open, audience, language, themes, starter]
+      properties:
+        person: { $ref: '#/components/schemas/Person' }
+        open: { type: boolean }
+        audience: { enum: [adult, kids] }
+        language: { type: string, description: 'the language the names are in (the household''s, or en)' }
+        themes: { type: array, items: { $ref: '#/components/schemas/Theme' } }
+        starter: { type: array, description: 'an adult''s list (about 30), or the kids'' themes of the kid''s age band (spec §7; all 14 without a birth year)', items: { type: object, required: [key, name, picked], properties: { key: {type: string}, name: {type: string}, picked: {type: boolean} } } }
     IdeaRef: { type: object, required: [id, name], properties: { id: {type: string}, name: {type: string} } }
     Proposals:
       type: object
@@ -579,7 +632,7 @@ components:
       type: object
       required: [ideas, edges]
       properties:
-        ideas: { type: array, items: { type: object, required: [id, name, readCount, unreadOwned, isNew, layers], properties: { id: {type: string}, name: {type: string}, readCount: {type: integer}, unreadOwned: {type: integer}, isNew: {type: boolean}, focus: { $ref: '#/components/schemas/Move' },
+        ideas: { type: array, items: { type: object, required: [id, name, readCount, unreadOwned, isNew, layers], properties: { id: {type: string}, name: {type: string}, readCount: {type: integer}, unreadOwned: {type: integer}, isNew: {type: boolean}, theme: { type: boolean, description: 'your own picked or typed theme (ADR 0011): private to you, no books yet; only in your own brain' }, focus: { $ref: '#/components/schemas/Move' },
           layers: { type: object, additionalProperties: { type: object, properties: { books: { type: array, items: { $ref: '#/components/schemas/BookRef' } }, next: { oneOf: [ { $ref: '#/components/schemas/BookRef' }, { type: 'null' } ] } } } } } } }
         edges: { type: array, items: { type: object, properties: { a: {type: string}, b: {type: string}, weight: {type: integer}, via: { type: array, items: {type: string} }, kind: { enum: [read, gap, focus, future] } } } }
     Reading: { type: object, properties: { status: { enum: [to_read, reading, read, abandoned] }, feedback: { enum: [loved, meh, not_yet, null] }, takeaway: { type: [string, 'null'], maxLength: 280 }, finishedAt: { type: [string, 'null'] } } }

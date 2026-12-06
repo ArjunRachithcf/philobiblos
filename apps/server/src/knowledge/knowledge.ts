@@ -16,6 +16,7 @@ import { allCandidates } from '../backlog/backlog';
 import { bookRef } from '../library/library';
 import { countedTags, type Reader } from './tags';
 import { confirmIdeaProposal } from './from-run';
+import { editTheme, themesOf } from './themes';
 
 type S = components['schemas'];
 type Layer = 'intro' | 'core' | 'deep' | 'counterpoint';
@@ -114,13 +115,21 @@ export function reviewIdeaProposal(db: Db, viewer: string, proposalId: string, b
 
 const NAME_MAX = 60;
 
-/** PATCH /ideas/{id}: rename an idea, or merge it into another (the household's shared vocabulary, ADR 0005). */
-export function editIdea(db: Db, ideaId: string, body: unknown, by: string | null = null, now = new Date()) {
+/**
+ * PATCH /ideas/{id}: rename an idea, or merge it into another (the household's shared vocabulary, ADR 0005). An id that
+ * is a person's own theme (knowledge/themes.ts) is renamed or merged by its owner only; for anyone else it is the same
+ * 404 as an unknown id, and no shared idea merges into it.
+ */
+export function editIdea(db: Db, ideaId: string, body: unknown, by: string | null = null, now = new Date(), language = 'en') {
   if (!body || typeof body !== 'object' || Array.isArray(body)) throw new KnowledgeError(400, 'a JSON object is needed');
   const b = body as Record<string, unknown>;
   for (const k of Object.keys(b)) if (k !== 'name' && k !== 'mergeInto') throw new KnowledgeError(400, `unknown field ${k}`);
   if ((b.name === undefined) === (b.mergeInto === undefined)) throw new KnowledgeError(400, 'either name or mergeInto');
   const idea = db.select().from(t.idea).where(eq(t.idea.id, ideaId)).get();
+  if (!idea && by) {
+    const theme = editTheme(db, by, ideaId, b, language);
+    if (theme) return { id: theme.id, name: theme.name };
+  }
   if (!idea || idea.mergedInto) throw new KnowledgeError(404, 'no such idea');
 
   if (b.name !== undefined) {
@@ -174,9 +183,11 @@ export function undoMerge(db: Db, mergeId: string, by: string, now = new Date())
 
 /**
  * GET /people/{id}/brain: an adult's ideas with their layers, and the edges between ideas (ADR 0005). `reader`: an AI
- * run's (ai/jobs.ts suggest), which leaves out book ideas private to anyone but that run's person.
+ * run's (ai/jobs.ts suggest), which leaves out book ideas private to anyone but that run's person. `own`: the person is
+ * the viewer, whose own themes (knowledge/themes.ts) are ideas with no books yet (gaps); nobody else's brain, and no AI
+ * run, has them.
  */
-export function getBrain(db: Db, personId: string, reader?: Reader): S['Brain'] {
+export function getBrain(db: Db, personId: string, reader?: Reader, own?: { language: string }): S['Brain'] {
   const p = getPerson(db, personId);
   if (!p) throw new KnowledgeError(404, 'no such person');
   if (p.role === 'kid') throw new KnowledgeError(404, 'kids have an emotional map, not a brain (see their library)');
@@ -199,7 +210,7 @@ export function getBrain(db: Db, personId: string, reader?: Reader): S['Brain'] 
     if (!byIdea.has(r.ideaId)) byIdea.set(r.ideaId, { id: r.ideaId, name: r.name, rows: [] });
     byIdea.get(r.ideaId)!.rows.push(r);
   }
-  const ideas = [...byIdea.values()].map((i) => {
+  const ideas: S['Brain']['ideas'] = [...byIdea.values()].map((i) => {
     const readRows = i.rows.filter((r) => read.has(r.bookId));
     const layers = Object.fromEntries(LAYERS.map((layer) => {
       const best = i.rows.filter((r) => r.layer === layer && candScore.has(r.bookId)).sort((a, b) => candScore.get(b.bookId)! - candScore.get(a.bookId)!)[0];
@@ -211,6 +222,16 @@ export function getBrain(db: Db, personId: string, reader?: Reader): S['Brain'] 
       isNew: readRows.length === 0, layers,
     };
   }).sort((a, b) => b.readCount - a.readCount || a.name.localeCompare(b.name));
+  // The person's own themes, as they see their brain: a gap each, unless an idea of that name is in it already. They
+  // count as confirmed and change no score (no scoring vector weighs them yet: spec §2).
+  if (own && !reader) {
+    const named = new Set(ideas.map((i) => i.name.toLocaleLowerCase('und')));
+    for (const th of themesOf(db, p, own.language)) {
+      if (named.has(th.name.toLocaleLowerCase('und'))) continue;
+      named.add(th.name.toLocaleLowerCase('und'));
+      ideas.push({ id: th.id, name: th.name, readCount: 0, unreadOwned: 0, isNew: true, theme: true, layers: Object.fromEntries(LAYERS.map((layer) => [layer, { books: [], next: null }])) });
+    }
+  }
 
   // Edges: read books tagged with two ideas (thickness = count); a wished-for book with two ideas is a future edge.
   const edges = new Map<string, { a: string; b: string; weight: number; via: string[]; kind: 'read' | 'future' }>();

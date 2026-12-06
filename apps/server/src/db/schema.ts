@@ -28,6 +28,9 @@ export const person = sqliteTable('person', {
   admittedBy: text('admitted_by'),
   // The mail domain that matched a link's mail-domain rule (slice 4a): never the address itself.
   admittedDomain: text('admitted_domain'),
+  // When they finished or skipped their first visit (ADR 0011, philobiblos#34 slice 5); null: it opens for them. People
+  // from before it, and an imported household, have had theirs.
+  firstVisitAt: text('first_visit_at'),
 }, (t) => [
   check('person_role', sql`${t.role} IN ('admin','adult','kid')`), uniqueIndex('person_handle').on(t.handle),
   check('person_state', sql`${t.state} IN ('waiting','active') AND (${t.state} = 'active' OR (${t.role} = 'adult' AND ${t.handle} IS NULL))`),
@@ -321,6 +324,23 @@ export const redundancy = sqliteTable('redundancy', {
   reason: text('reason').notNull(),
   state: text('state').notNull().default('proposed'),
 }, (t) => [primaryKey({ columns: [t.bookId, t.repeatsBook] })]);
+
+// A person's picked or typed theme (ADR 0011, philobiblos#34 slice 5): private to its owner (a kid's: to the household's
+// adults, who act for kids), never in the shared idea vocabulary, merged or renamed by anyone else. A starter theme is
+// its key in locales/themes/ (named in the household's language at each read); a typed one keeps its name.
+export const theme = sqliteTable('theme', {
+  id: text('id').primaryKey(),
+  personId: text('person_id').notNull().references(() => person.id, { onDelete: 'cascade' }),
+  // One of each a person: 's:<starter key>', or 't:' and the typed name case-folded.
+  key: text('key').notNull(),
+  starter: text('starter'),
+  name: text('name'),
+  pickedBy: text('picked_by').references(() => person.id, { onDelete: 'set null' }),
+  pickedAt: text('picked_at').notNull(),
+}, (t) => [
+  uniqueIndex('theme_person_key').on(t.personId, t.key),
+  check('theme_starter_or_name', sql`(${t.starter} IS NULL) <> (${t.name} IS NULL)`),
+]);
 
 export const bookTheme = sqliteTable('book_theme', {
   bookId: text('book_id').notNull().references(() => book.id, { onDelete: 'cascade' }),

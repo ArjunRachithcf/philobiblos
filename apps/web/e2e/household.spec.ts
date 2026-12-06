@@ -20,6 +20,7 @@ test('a new Philobiblos asks for its first admin', async ({ page }) => {
 });
 
 test('the setup link makes Alex the admin with a passkey, then the household is set up', async ({ page, browser }) => {
+  test.slow(); // a long walk: the setup, the first visit, the household, a kid's first visit, join links, two devices
   const done = noForeignRequests(page, ORIGIN);
   await addAuthenticator(page);
   await page.goto(setupLink());
@@ -28,6 +29,23 @@ test('the setup link makes Alex the admin with a passkey, then the household is 
   await expectAccessible(page, 'setup');
   await page.getByLabel('Your name').fill('Alex');
   await page.getByRole('button', { name: 'Create a passkey' }).click();
+  // The first visit (ADR 0011, philobiblos#34 slice 5): themes, then books read; done, it does not come back
+  await expect(page.getByRole('heading', { name: 'Welcome, Alex' })).toBeFocused();
+  await expect(page).toHaveURL(`${ORIGIN}/welcome`);
+  await expectAccessible(page, 'first visit, themes');
+  const history = page.getByRole('button', { name: 'History', exact: true });
+  await history.click();
+  await expect(history).toHaveAttribute('aria-pressed', 'true');
+  await page.getByLabel('Theme', { exact: true }).fill('Lighthouses of Quillmere');
+  await page.getByRole('button', { name: 'Add the theme' }).click();
+  await expect(page.getByRole('button', { name: 'Remove Lighthouses of Quillmere' })).toBeVisible();
+  await page.getByRole('button', { name: 'Next: books you have read' }).click();
+  await page.getByLabel('Title').fill('A Lantern for the Harbour');
+  await page.getByLabel('Author').fill('Ines Varga');
+  await page.getByRole('button', { name: 'Mark it read' }).click();
+  await expect(page.getByRole('list', { name: 'Marked read' })).toContainText('A Lantern for the Harbour · Ines Varga');
+  await expectAccessible(page, 'first visit, books');
+  await page.getByRole('button', { name: 'Done' }).click();
   await expect(page.getByRole('heading', { name: 'Household' })).toBeVisible();
   await expect(page.getByText('Alex (you)')).toBeVisible();
   // A household of one (ADR 0011): just you, no family parts, no one waiting
@@ -99,6 +117,18 @@ test('the setup link makes Alex the admin with a passkey, then the household is 
   await expectAccessible(joiner, 'join, not here');
   joinDone();
 
+  // An adult runs a kid's first visit from Settings: the kids' themes of their age band (Kid 1: 3–5 years)
+  await page.getByRole('link', { name: 'Settings' }).click();
+  await page.getByRole('button', { name: 'For Kid 1' }).click();
+  await expect(page.getByRole('heading', { name: 'Themes and books for Kid 1' })).toBeFocused();
+  const friendship = page.getByRole('button', { name: 'Friendship', exact: true });
+  await friendship.click();
+  await expect(friendship).toHaveAttribute('aria-pressed', 'true');
+  await expect(page.getByRole('group', { name: 'Themes for Kid 1' }).getByRole('button')).toHaveCount(14);
+  await expectAccessible(page, 'first visit for a kid');
+  await page.getByRole('button', { name: 'Close' }).click();
+  await expect(page.getByRole('heading', { name: 'Settings' })).toBeVisible();
+
   await page.getByRole('button', { name: 'Sign out', exact: true }).click();
   await expect(page.getByRole('button', { name: 'Sign in with a passkey' })).toBeVisible();
   await expectAccessible(page, 'sign-in');
@@ -136,6 +166,9 @@ test('Sam makes a passkey from the invite and sees the household, without the ad
   await expect(page.getByRole('heading', { name: 'Welcome, Sam' })).toBeVisible();
   await expectAccessible(page, 'enrol');
   await page.getByRole('button', { name: 'Create a passkey' }).click();
+  // Sam skips the first visit: an empty, working household
+  await expect(page.getByRole('heading', { name: 'Welcome, Sam' })).toBeVisible();
+  await page.getByRole('button', { name: 'Skip for now' }).click();
   await expect(page.getByText('Sam (you)')).toBeVisible();
   await expect(page.getByRole('heading', { name: 'Add someone' })).toHaveCount(0);
   await expect(page.getByRole('button', { name: /Remove/ })).toHaveCount(0);
