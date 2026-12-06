@@ -4,7 +4,7 @@
 // older kid the server answers 403 and the card is not shown. The card says what reads a sentence (sentence-reader.ts).
 import { useCallback, useEffect, useId, useState } from 'react';
 import { ApiError, api, message, type Sentence, type SentenceProposal, type Settings } from '../api';
-import { sentenceReader } from '../sentence-reader';
+import { postSentence, sentenceReader } from '../sentence-reader';
 import { Icon, Notice } from '../ui';
 
 export function Sentences({ who, kid, name, onTaken }: { who: string; kid: boolean; name: string; onTaken: () => void }) {
@@ -38,7 +38,8 @@ export function Sentences({ who, kid, name, onTaken }: { who: string; kid: boole
     e.preventDefault();
     const t = text.replace(/\s+/g, ' ').trim();
     if (!t) return;
-    void run(async () => { await api(base, { method: 'POST', body: { text: t } }); setText(''); }, 'Written. Proposals follow.');
+    // The settings read again first: the line about who reads it is the server's state now (sentence-reader.ts).
+    void run(async () => { const r = await postSentence(api, base, t, kid, settings); setSettings(r.settings); setText(''); }, 'Written. Proposals follow.');
   };
   const decide = (s: Sentence, p: SentenceProposal, state: 'taken' | 'dismissed') => run(async () => {
     await api(`${base}/${encodeURIComponent(s.id)}/proposals/${encodeURIComponent(p.id)}`, { method: 'PUT', body: { state } });

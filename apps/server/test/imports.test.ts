@@ -668,6 +668,11 @@ describe('titles and names in every script (philobiblos#86 review)', () => {
     expect(titleKey('Learning (C#)')).not.toBe(titleKey('Learning'));
     expect(titleKey('Notes (#hashtag)')).not.toBe(titleKey('Notes'));
     expect(titleKey('Learning (C#, #2)')).toBe(titleKey('Learning'));
+    // A "#" right after a letter is a language's name, never a series mark, number or not (#92 review).
+    expect(titleKey('Learning (C# 7)')).not.toBe(titleKey('Learning (C# 8)'));
+    expect(titleKey('Programming F# (F# 4.0)')).not.toBe(titleKey('Programming F# (F# 3.0)'));
+    expect(titleKey('Learning (C#7)')).not.toBe(titleKey('Learning'));
+    expect(titleKey('Harbour Lights (Coastlines,#2)')).toBe(titleKey('Harbour Lights'));
     // An omnibus's range, and a space after the sign, are a series number too.
     expect(titleKey('The Coastlines Trilogy (Coastlines, #1-3)')).toBe(titleKey('The Coastlines Trilogy'));
     expect(titleKey('The Coastlines Trilogy (Coastlines # 1–3)')).toBe(titleKey('The Coastlines Trilogy'));

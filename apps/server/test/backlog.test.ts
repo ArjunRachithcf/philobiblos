@@ -142,6 +142,9 @@ describe('adding by hand (POST /backlog)', () => {
     expect(r.statusCode, r.body).toBe(201);
     const row = db.select().from(t.book).where(eq(t.book.title, 'Caf\u00e9 au Lait')).get();
     expect(row?.authorsJson).toBe('[]');
+    // An author of spaces only is no author, as before (#92 review).
+    expect((await post('partner', '/api/backlog', { title: 'Paper Lanterns', author: '   ' })).statusCode).toBe(201);
+    expect(db.select().from(t.book).where(eq(t.book.title, 'Paper Lanterns')).get()?.authorsJson).toBe('[]');
     expect((await post('partner', '/api/backlog', { title: 'Война и мир', author: 'Пётр Иванов' })).statusCode).toBe(201);
     expect((await post('partner', '/api/backlog', { title: 'سفر الليل', author: 'ليلى' })).statusCode).toBe(201);
   });

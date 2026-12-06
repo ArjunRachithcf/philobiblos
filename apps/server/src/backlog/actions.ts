@@ -35,7 +35,8 @@ const text = (v: unknown, name: string, max: number, required: boolean): string 
  * no control, bidi or default-ignorable characters (household/names.ts), as POST /people/{id}/read-books does.
  */
 const bookLine = (v: unknown, name: string, max: number, required: boolean): string | null => {
-  if (v === undefined || v === null || (v === '' && !required)) {
+  // An optional value of spaces only is none, as it was before plainName (a whitespace-only author).
+  if (v === undefined || v === null || (!required && typeof v === 'string' && !v.trim())) {
     if (required) throw new BacklogError(400, `${name} is required`);
     return null;
   }
