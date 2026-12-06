@@ -8,7 +8,7 @@ import { getDomain } from 'tldts';
 // URL delimiters "/", "?", "#", "@", ":", a "%" escape, a space) is not a host name and never aligns.
 const HOST = /^[a-z0-9_-]+(?:\.[a-z0-9_-]+)*$/;
 const ASCII_LABEL = /^[a-z0-9_-]+$/;
-const NON_ASCII = /[^\x00-\x7f]/;
+const NON_ASCII = /\P{ASCII}/u;
 const PSL = { allowIcannDomains: true, allowPrivateDomains: true, extractHostname: false } as const;
 
 /**
@@ -19,7 +19,7 @@ const PSL = { allowIcannDomains: true, allowPrivateDomains: true, extractHostnam
  */
 const aLabel = (label: string): string | null => {
   if (!NON_ASCII.test(label)) return ASCII_LABEL.test(label) ? label : null;
-  if (/[\x00-\x7f]/.test(label.replace(/[a-z0-9-]/g, ''))) return null;
+  if (/\p{ASCII}/u.test(label.replace(/[a-z0-9-]/g, ''))) return null;
   const u = label.normalize('NFC').toLowerCase();
   const a = domainToASCII(u);
   return a && !a.includes('.') && ASCII_LABEL.test(a) && domainToUnicode(a) === u ? a : null;
