@@ -13,6 +13,7 @@ import { getPerson, view, type Person } from '../household/people';
 import { countedTags, type Reader } from '../knowledge/tags';
 import { personSettings } from './settings';
 import { findOrAddBook } from '../books/add';
+import { plainName } from '../household/names';
 
 type S = components['schemas'];
 export type Status = S['Reading']['status'] & string;
@@ -178,14 +179,17 @@ const line = (v: unknown, name: string, max: number, required: boolean): string 
     if (required) throw new LibraryError(400, `${name} is required`);
     return null;
   }
-  if (typeof v !== 'string' || !v.trim() || v.trim().length > max || /[\p{Cc}\u2028\u2029]/u.test(v)) throw new LibraryError(400, `${name}: 1 to ${max} characters on one line`);
-  return v.trim();
+  // A household-visible line: at most `max` as sent, no control, bidi or default-ignorable characters (household/names.ts).
+  const s = typeof v === 'string' && v.length <= max ? plainName(v, max) : null;
+  if (!s) throw new LibraryError(400, `${name}: 1 to ${max} characters on one line`);
+  return s;
 };
 
 /**
  * POST /people/{id}/read-books (the first visit): a book they have read, by its title (and author or ISBN if known):
  * the household's book of that name, or a new one, marked read. When they finished it is not known (no date). Your own,
- * and a kid's by an adult; never another adult's (403, as for their readings).
+ * and a kid's by an adult. Another adult's is refused: the route answers 404 first, as for their themes
+ * (routes/themes.ts); called directly, 403 as for their readings.
  */
 export function addReadBook(db: Db, viewerId: string, personId: string, body: unknown, now = new Date()): { book: S['BookRef']; reading: S['Reading'] } {
   const viewer = getPerson(db, viewerId);

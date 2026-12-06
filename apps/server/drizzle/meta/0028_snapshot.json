@@ -1,7 +1,7 @@
 {
   "version": "6",
   "dialect": "sqlite",
-  "id": "d43d1f17-120e-40b5-bb63-5c3c2ad0c59b",
+  "id": "ff7f4798-521b-45c3-b49f-0f29dcb7d8b0",
   "prevId": "fd621dba-de3d-445e-99f6-55de5a853376",
   "tables": {
     "ai_run": {
@@ -3859,6 +3859,14 @@
           "primaryKey": false,
           "notNull": true,
           "autoincrement": false
+        },
+        "hidden": {
+          "name": "hidden",
+          "type": "integer",
+          "primaryKey": false,
+          "notNull": true,
+          "autoincrement": false,
+          "default": 0
         }
       },
       "indexes": {
@@ -3866,7 +3874,8 @@
           "name": "theme_person_key",
           "columns": [
             "person_id",
-            "key"
+            "key",
+            "hidden"
           ],
           "isUnique": true
         }
@@ -3905,6 +3914,10 @@
         "theme_starter_or_name": {
           "name": "theme_starter_or_name",
           "value": "(\"theme\".\"starter\" IS NULL) <> (\"theme\".\"name\" IS NULL)"
+        },
+        "theme_hidden": {
+          "name": "theme_hidden",
+          "value": "\"theme\".\"hidden\" IN (0, 1)"
         }
       }
     }

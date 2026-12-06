@@ -269,9 +269,11 @@ CREATE TABLE theme (                       -- a person's picked or typed theme (
   name       TEXT,                           -- typed: its name; NULL: a starter theme, named in the household's language
   picked_by  TEXT REFERENCES person(id) ON DELETE SET NULL, -- who picked it: the person, or an adult for a kid
   picked_at  TEXT NOT NULL,
-  CHECK ((starter IS NULL) <> (name IS NULL))
+  hidden     INTEGER NOT NULL DEFAULT 0,     -- 1: one they picked themselves, hidden while they are a kid; back when an adult again
+  CHECK ((starter IS NULL) <> (name IS NULL)),
+  CHECK (hidden IN (0, 1))
 );
-CREATE UNIQUE INDEX theme_person_key ON theme(person_id, key);
+CREATE UNIQUE INDEX theme_person_key ON theme(person_id, key, hidden);
 
 CREATE TABLE book_theme (                  -- kids
   book_id TEXT NOT NULL REFERENCES book(id) ON DELETE CASCADE,

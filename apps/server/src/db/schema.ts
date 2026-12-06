@@ -337,9 +337,13 @@ export const theme = sqliteTable('theme', {
   name: text('name'),
   pickedBy: text('picked_by').references(() => person.id, { onDelete: 'set null' }),
   pickedAt: text('picked_at').notNull(),
+  // 1: a theme its person picked themselves, hidden while they are a kid (the household's adults act for kids and would
+  // see it); shown again when they are an adult. Part of the key, so a kid's adults picking the same theme never meet it.
+  hidden: integer('hidden').notNull().default(0),
 }, (t) => [
-  uniqueIndex('theme_person_key').on(t.personId, t.key),
+  uniqueIndex('theme_person_key').on(t.personId, t.key, t.hidden),
   check('theme_starter_or_name', sql`(${t.starter} IS NULL) <> (${t.name} IS NULL)`),
+  check('theme_hidden', sql`${t.hidden} IN (0, 1)`),
 ]);
 
 export const bookTheme = sqliteTable('book_theme', {

@@ -399,7 +399,7 @@ export interface paths {
         };
         get?: never;
         put?: never;
-        /** Picks a starter theme (`starter`: a key of the person's list, adults' or kids') or types one (`name`; a starter theme's name, in the household's language or English, is that theme). It counts at once and stays private to its owner (a kid's: to the household's adults): not in the shared vocabulary, never seen, merged or renamed by anyone else; it changes no score until scoring vectors weigh it. A theme they have already answers 200 as it is. At most 60 a person (409). Your own, and a kid's; another adult's is 404. */
+        /** Picks a starter theme (`starter`: a key of the person's list, adults' or kids') or types one (`name`; a starter theme's name, in the household's language or English, is that theme). It counts at once and stays private to its owner (a kid's: to the household's adults): not in the shared vocabulary, never seen, merged or renamed by anyone else; it changes no score until scoring vectors weigh it. A theme they have already answers 200 as it is. At most 60 a person (409). Your own, and a kid's; another adult's is 404. The themes a person picked themselves are hidden while they are a kid (never in the kid's lists, their count or a lookup) and back when they are an adult again. */
         post: operations["pickTheme"];
         delete?: never;
         options?: never;
@@ -3418,6 +3418,7 @@ export interface operations {
             content: {
                 "application/json": {
                     starter?: string;
+                    /** @description at most 60 characters as sent, at least 1 once trimmed; one line, no control, bidi or default-ignorable characters */
                     name?: string;
                 };
             };
@@ -3516,7 +3517,9 @@ export interface operations {
         requestBody: {
             content: {
                 "application/json": {
+                    /** @description at most 300 characters as sent, at least 1 once trimmed; one line, no control, bidi or default-ignorable characters */
                     title: string;
+                    /** @description as the title */
                     author?: string | null;
                     isbn13?: string | null;
                 };

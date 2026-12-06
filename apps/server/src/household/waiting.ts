@@ -15,7 +15,7 @@ import { ulid } from 'ulid';
 import type { Db } from '../db/open';
 import * as t from '../db/schema';
 import type { Identity, Role } from '../identity';
-import { HouseholdError, becameKid, suggestHandle, type Person } from './people';
+import { HouseholdError, becameAdult, becameKid, suggestHandle, type Person } from './people';
 import { WAITING, dropWaiting, hasLapsed, lapseIn, lapseWaiting, waitingNow } from './waiting-rows';
 
 export { WAITING, lapseWaiting };
@@ -145,6 +145,8 @@ export function arrive(db: Db, id: Identity & { role: Role }, now = new Date()):
       // is sent (push/push.ts joinNotifier), and a device is not tied to a kind. (Under HomersLab there are no invites
       // or join links to take along: those routes answer 404 there.)
       if (role === 'kid') becameKid(tx, existing.id);
+      // A kid made an admin because the household has none left (lockedOut): their own themes come back.
+      else if (existing.role === 'kid') becameAdult(tx, existing.id);
     }
     const person = anyPerson(tx, existing.id)!;
     return person.role === 'kid' ? { kind: 'refused' } : { kind: 'member', person };

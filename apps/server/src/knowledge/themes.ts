@@ -97,6 +97,16 @@ export function starterName(audience: Audience, key: string, language: string, f
   return key;
 }
 
+/**
+ * A typed theme name: at most 60 characters as sent and 1 to 60 once trimmed (NFC), on one line, with no control, bidi
+ * or default-ignorable characters (household/names.ts), like the OpenAPI schema says. 400 otherwise.
+ */
+function themeName(v: unknown): string {
+  const n = typeof v === 'string' && v.length <= THEME_NAME_MAX ? plainName(v, THEME_NAME_MAX) : null;
+  if (!n) throw new ThemeError(400, `name: 1 to ${THEME_NAME_MAX} characters on one line`);
+  return n;
+}
+
 const audienceOf = (p: Person): Audience => (p.role === 'kid' ? 'kids' : 'adult');
 
 /** The starter list a person is offered: an adult's, or the kids' themes of their age band (all of them without one). */
@@ -125,9 +135,16 @@ export interface ThemeView { id: string; name: string; starter: string | null }
 const viewOf = (r: typeof t.theme.$inferSelect, audience: Audience, language: string): ThemeView =>
   ({ id: r.id, name: r.starter ? starterName(audience, r.starter, language) : r.name!, starter: r.starter });
 
+/**
+ * Rows anyone may see: not the ones a person picked themselves and that are hidden while they are a kid
+ * (household/people.ts becameKid). Every read here goes through it, so a kid's adults never meet a hidden row: not in a
+ * list, a duplicate check, the count or a lookup by id.
+ */
+const shown = eq(t.theme.hidden, 0);
+
 /** A person's themes, oldest first, named in the language (no access check: callers check with themeOwner). */
 export function themesOf(db: Db, p: Person, language: string): ThemeView[] {
-  return db.select().from(t.theme).where(eq(t.theme.personId, p.id)).orderBy(asc(t.theme.pickedAt), asc(t.theme.id)).all()
+  return db.select().from(t.theme).where(and(eq(t.theme.personId, p.id), shown)).orderBy(asc(t.theme.pickedAt), asc(t.theme.id)).all()
     .map((r) => viewOf(r, audienceOf(p), language));
 }
 
@@ -169,17 +186,16 @@ export function pickTheme(db: Db, viewerId: string, personId: string, body: unkn
     if (typeof b.starter !== 'string' || !Object.hasOwn(EN[audience], b.starter)) throw new ThemeError(400, `starter: a key of the ${audience === 'kids' ? 'kids\'' : 'adults\''} starter list`);
     starter = b.starter;
   } else {
-    const typed = plainName(b.name, THEME_NAME_MAX);
-    if (!typed) throw new ThemeError(400, `name: 1 to ${THEME_NAME_MAX} characters on one line`);
+    const typed = themeName(b.name);
     starter = asStarter(audience, typed, language);
     name = starter ? null : typed.replace(/\s+/g, ' ');
   }
   const key = starter ? `s:${starter}` : `t:${fold(name!)}`;
   return db.transaction((tx) => {
-    const had = tx.select().from(t.theme).where(and(eq(t.theme.personId, p.id), eq(t.theme.key, key))).get();
+    const had = tx.select().from(t.theme).where(and(eq(t.theme.personId, p.id), eq(t.theme.key, key), shown)).get();
     if (had) return { theme: viewOf(had, audience, language), created: false };
-    if ((tx.select({ n: count() }).from(t.theme).where(eq(t.theme.personId, p.id)).get()?.n ?? 0) >= THEMES_MAX) throw new ThemeError(409, `at most ${THEMES_MAX} themes a person: remove one first`);
-    const row = { id: ulid(), personId: p.id, key, starter, name, pickedBy: viewerId, pickedAt: now.toISOString() };
+    if ((tx.select({ n: count() }).from(t.theme).where(and(eq(t.theme.personId, p.id), shown)).get()?.n ?? 0) >= THEMES_MAX) throw new ThemeError(409, `at most ${THEMES_MAX} themes a person: remove one first`);
+    const row = { id: ulid(), personId: p.id, key, starter, name, pickedBy: viewerId, pickedAt: now.toISOString(), hidden: 0 };
     tx.insert(t.theme).values(row).run();
     return { theme: viewOf(row, audience, language), created: true };
   });
@@ -187,7 +203,7 @@ export function pickTheme(db: Db, viewerId: string, personId: string, body: unkn
 
 /** The theme with this id, if the viewer may see it (its owner, or an adult for a kid's); undefined otherwise. */
 function visibleTheme(db: Db, viewerId: string, themeId: string) {
-  const row = db.select().from(t.theme).where(eq(t.theme.id, themeId)).get();
+  const row = db.select().from(t.theme).where(and(eq(t.theme.id, themeId), shown)).get();
   if (!row) return undefined;
   try { return { row, owner: themeOwner(db, viewerId, row.personId) }; } catch (e) { if (e instanceof ThemeError) return undefined; throw e; }
 }
@@ -210,19 +226,18 @@ export function editTheme(db: Db, viewerId: string, themeId: string, b: { name?:
   if (!v) return null;
   const audience = audienceOf(v.owner);
   if (b.name !== undefined) {
-    const typed = plainName(b.name, THEME_NAME_MAX);
-    if (!typed) throw new ThemeError(400, `name: 1 to ${THEME_NAME_MAX} characters`);
+    const typed = themeName(b.name);
     const starter = asStarter(audience, typed, language);
     const name = starter ? null : typed.replace(/\s+/g, ' ');
     const key = starter ? `s:${starter}` : `t:${fold(name!)}`;
-    const other = db.select({ id: t.theme.id }).from(t.theme).where(and(eq(t.theme.personId, v.owner.id), eq(t.theme.key, key))).get();
+    const other = db.select({ id: t.theme.id }).from(t.theme).where(and(eq(t.theme.personId, v.owner.id), eq(t.theme.key, key), shown)).get();
     if (other && other.id !== themeId) throw new ThemeError(409, 'another of these themes has that name: merge into it instead');
     db.update(t.theme).set({ key, starter, name }).where(eq(t.theme.id, themeId)).run();
     return viewOf({ ...v.row, key, starter, name }, audience, language);
   }
+  if (b.mergeInto === themeId) throw new ThemeError(400, 'an idea cannot merge into itself');
   const into = typeof b.mergeInto === 'string' ? visibleTheme(db, viewerId, b.mergeInto) : undefined;
   if (!into || into.owner.id !== v.owner.id) throw new ThemeError(404, 'no such idea to merge into');
-  if (into.row.id === themeId) throw new ThemeError(400, 'an idea cannot merge into itself');
   db.delete(t.theme).where(eq(t.theme.id, themeId)).run();
   return viewOf(into.row, audience, language);
 }

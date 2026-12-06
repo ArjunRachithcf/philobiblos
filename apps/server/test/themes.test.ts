@@ -36,6 +36,18 @@ afterEach(async () => { for (const b of open) await b.app.close(); open = []; })
 /** A typed theme name nothing else in the household holds, so finding it anywhere is a leak. */
 const SECRET = 'Lighthouse keepers of Quillmere';
 
+type Call = Awaited<ReturnType<typeof app>>['call'];
+/** Every GET of the spec as `who` makes it, with `owner`'s id where a person is asked for: none holds the name or id. */
+async function scanGets(call: Call, who: Record<string, string>, owner: string, themeId: string) {
+  for (const o of ops.filter((x) => x.method === 'GET')) {
+    const url = request(o).url.replace(/\/people\/p_alex\//, `/people/${owner}/`).replace(/^\/api/, '');
+    const r = await call(who, 'GET', url);
+    expect(r.body, url).not.toContain(SECRET);
+    expect(r.body, url).not.toContain(themeId);
+  }
+}
+const hl = (person: string, name: string, role: string) => ({ 'x-homerslab-person': person, 'x-homerslab-name': name, 'x-homerslab-role': role, origin: ORIGIN });
+
 describe('the starter lists: translatable files, English as the fallback', () => {
   it('every file in locales/themes/ is one Philobiblos loads, and English names every key', () => {
     const files = readdirSync(themesDir).filter((f) => f !== 'bands.json');
@@ -175,13 +187,27 @@ describe('a person\'s themes are theirs', () => {
     expect(vocab).toEqual({ ideas: [{ id: 'i_markets', name: 'Markets and value' }], themes: [] });
     expect((await call(sam, 'GET', '/ideas')).json().themes).toEqual([{ id: expect.any(String), name: 'Philosophy' }, { id: typed, name: SECRET }]);
     // every GET Alex can make, with Sam's id where a person is asked for
-    for (const o of ops.filter((x) => x.method === 'GET')) {
-      const req = request(o);
-      const url = req.url.replace(/\/people\/p_alex\//, '/people/p_sam/');
-      const r = await call(alex, 'GET', url.replace(/^\/api/, ''));
-      expect(r.body, url).not.toContain(SECRET);
-      expect(r.body, url).not.toContain(typed);
-    }
+    await scanGets(call, alex, 'p_sam', typed);
+  });
+
+  it('under HomersLab too: every GET another adult makes leaves a private theme out', async () => {
+    const { call } = await app(homerslab());
+    const sam = hl('hl-sam', 'Sam', 'adult');
+    const typed = (await call(sam, 'POST', '/people/p_sam/themes', { name: SECRET })).json().id;
+    expect((await call(sam, 'GET', '/ideas')).json().themes).toEqual([{ id: typed, name: SECRET }]);
+    await scanGets(call, hl('hl-alex', 'Alex', 'admin'), 'p_sam', typed);
+  });
+
+  it('no AI run sees a theme: a brain read for a run leaves them out, and only the theme modules read the table', async () => {
+    const { typed, db } = await samsThemes();
+    const { getBrain } = await import('../src/knowledge/knowledge');
+    expect(JSON.stringify(getBrain(db, 'p_sam', undefined, { language: 'en' }))).toContain(SECRET);
+    expect(JSON.stringify(getBrain(db, 'p_sam', { as: 'p_sam' }, { language: 'en' }))).not.toContain(SECRET);
+    expect(JSON.stringify(getBrain(db, 'p_sam', { as: 'p_sam' }))).not.toContain(typed);
+    // the AI's jobs read brains through getBrain with a reader; no other module may read the theme table
+    const src = fileURLToPath(new URL('../src/', import.meta.url));
+    const readers = (readdirSync(src, { recursive: true }) as string[]).filter((f) => f.endsWith('.ts') && /\bt\.theme\b/.test(readFileSync(src + f, 'utf8')));
+    expect(readers.filter((f) => f !== 'db/schema.ts').sort()).toEqual(['household/people.ts', 'knowledge/themes.ts']);
   });
 
   it('merge or rename of it answers 404 for anyone but its owner, word for word as an unknown id', async () => {
@@ -214,6 +240,20 @@ describe('a person\'s themes are theirs', () => {
     expect((await call(alex, 'PATCH', `/ideas/${mine}`, { mergeInto: kids })).json()).toEqual(noInto.json());
     expect((await call(alex, 'PATCH', `/ideas/${kids}`, { mergeInto: mine })).json()).toEqual(noInto.json());
     expect(db.select().from(t.theme).all().map((r) => r.id)).toEqual(expect.arrayContaining([mine, kids]));
+    // and never into itself: refused, nothing deleted
+    expect((await call(alex, 'PATCH', `/ideas/${mine}`, { mergeInto: mine })).statusCode).toBe(400);
+    expect(db.select().from(t.theme).where(eq(t.theme.id, mine)).get()).toBeDefined();
+    // nor is a kid's theme removed through the adult's own path
+    expect((await call(alex, 'DELETE', `/people/p_alex/themes/${kids}`)).statusCode).toBe(404);
+    expect(db.select().from(t.theme).where(eq(t.theme.id, kids)).get()).toBeDefined();
+  });
+
+  it('a rename takes plain names only, as a pick does', async () => {
+    const { call, sam, typed, db } = await samsThemes();
+    for (const bad of ['Right\u202eleft', 'Zero\u200bwidth', 'Two\nlines', 'x'.repeat(61), ` ${'x'.repeat(60)} `, ' ', 42]) {
+      expect((await call(sam, 'PATCH', `/ideas/${typed}`, { name: bad })).statusCode, JSON.stringify(bad)).toBe(400);
+    }
+    expect(db.select().from(t.theme).where(eq(t.theme.id, typed)).get()?.name).toBe(SECRET);
   });
 
   it('picking: once each, a typed starter name is that starter, plain names only, at most 60 a person', async () => {
@@ -221,7 +261,7 @@ describe('a person\'s themes are theirs', () => {
     expect((await call(sam, 'POST', '/people/p_sam/themes', { starter: 'philosophy' })).json()).toMatchObject({ id: picked });
     expect((await call(sam, 'POST', '/people/p_sam/themes', { name: '  PHILOSOPHY ' })).json()).toMatchObject({ id: picked, starter: 'philosophy' });
     expect((await call(sam, 'POST', '/people/p_sam/themes', { name: SECRET.toUpperCase() })).statusCode).toBe(200);
-    for (const bad of [{ name: 'Right‮left' }, { name: 'Two\nlines' }, { name: 'x'.repeat(61) }, { name: ' ' }, { starter: 'feelings' }, { starter: '__proto__' }, { starter: 'history', name: 'History' }, {}, { colour: 'red' }]) {
+    for (const bad of [{ name: 'Right\u202eleft' }, { name: 'Zero\u200bwidth' }, { name: 'Two\nlines' }, { name: 'x'.repeat(61) }, { name: ` ${'x'.repeat(60)} ` }, { name: ' ' }, { starter: 'feelings' }, { starter: '__proto__' }, { starter: 'history', name: 'History' }, {}, { colour: 'red' }]) {
       expect((await call(sam, 'POST', '/people/p_sam/themes', bad)).statusCode, JSON.stringify(bad)).toBe(400);
     }
     for (let i = db.select().from(t.theme).where(eq(t.theme.personId, 'p_sam')).all().length; i < THEMES_MAX; i++) {
@@ -243,11 +283,51 @@ describe('a person\'s themes are theirs', () => {
     expect(await scores()).toEqual(before);
   });
 
-  it('a person who becomes a kid loses their own themes: a kid\'s are every adult\'s to see', async () => {
-    const { call, alex, db } = await samsThemes();
+  it('a person who becomes a kid keeps their own themes, hidden from the adults, and has them back as an adult again', async () => {
+    const { call, as, alex, typed, picked, db } = await samsThemes();
     expect((await call(alex, 'PATCH', '/people/p_sam', { role: 'kid', birthYear: 2019 })).statusCode).toBe(200);
-    expect(db.select().from(t.theme).where(eq(t.theme.personId, 'p_sam')).all()).toEqual([]);
+    expect(db.select().from(t.theme).where(eq(t.theme.personId, 'p_sam')).all().map((r) => [r.id, r.hidden])).toEqual([[picked, 1], [typed, 1]]);
+    // while a kid, no adult meets them: not listed, not by id, not as "theirs already", not in the count
+    const fv = await call(alex, 'GET', '/people/p_sam/first-visit');
+    expect(fv.json()).toMatchObject({ audience: 'kids', themes: [] });
+    expect(fv.body).not.toContain(SECRET);
+    for (const [m, url, body] of [['PATCH', `/ideas/${typed}`, { name: 'Peeked' }], ['PATCH', `/ideas/${typed}`, { mergeInto: picked }], ['DELETE', `/people/p_sam/themes/${typed}`]] as const) {
+      expect((await call(alex, m, url, body)).statusCode, `${m} ${url}`).toBe(404);
+    }
+    await scanGets(call, alex, 'p_sam', typed);
+    expect((await call(alex, 'POST', '/people/p_sam/themes', { starter: 'philosophy' })).statusCode).toBe(400); // an adults' theme
+    const again = await call(alex, 'POST', '/people/p_sam/themes', { name: SECRET });
+    expect(again.statusCode).toBe(201); // a new one, never the hidden row
+    expect(again.json().id).not.toBe(typed);
+    for (let i = 1; i < THEMES_MAX; i++) expect((await call(alex, 'POST', '/people/p_sam/themes', { name: `Kid theme ${i}` })).statusCode).toBe(201);
+    expect((await call(alex, 'POST', '/people/p_sam/themes', { name: 'One too many' })).statusCode).toBe(409);
+    for (let i = 1; i < THEMES_MAX; i++) {
+      const id = db.select().from(t.theme).where(eq(t.theme.name, `Kid theme ${i}`)).get()!.id;
+      expect((await call(alex, 'DELETE', `/people/p_sam/themes/${id}`)).statusCode).toBe(204);
+    }
+
+    // an adult again: their own are back (theirs kept where the adults typed the same), the adults' pick stays
+    expect((await call(alex, 'PATCH', '/people/p_sam', { role: 'adult' })).statusCode).toBe(200);
+    const sam = (await call(as('p_sam'), 'GET', '/ideas')).json();
+    expect(sam.themes).toEqual([{ id: picked, name: 'Philosophy' }, { id: typed, name: SECRET }]);
+    expect(db.select().from(t.theme).where(eq(t.theme.hidden, 1)).all()).toEqual([]);
+    expect((await call(alex, 'GET', '/people/p_sam/first-visit')).statusCode).toBe(404);
+  });
+
+  it('HomersLab: a demotion to kid hides them (never deletes them), and they come back when the kid is an admin again', async () => {
+    const { call, db } = await app(homerslab());
+    const typed = (await call(hl('hl-sam', 'Sam', 'adult'), 'POST', '/people/p_sam/themes', { name: SECRET })).json().id;
+    const alex = hl('hl-alex', 'Alex', 'admin');
+    // Homeward makes Sam a kid: their next request (household/waiting.ts arrive) is refused and hides their themes
+    expect((await call(hl('hl-sam', 'Sam', 'kid'), 'GET', '/me')).statusCode).toBe(403);
+    expect(db.select().from(t.theme).where(eq(t.theme.id, typed)).get()).toMatchObject({ hidden: 1, name: SECRET });
     expect((await call(alex, 'GET', '/people/p_sam/first-visit')).json().themes).toEqual([]);
+    await scanGets(call, alex, 'p_sam', typed);
+    // a promotion never raises a role (ADR 0011) unless the household has no admin left: then the kid is admin again
+    db.update(t.person).set({ role: 'adult' }).where(eq(t.person.id, 'p_alex')).run();
+    const back = await call(hl('hl-sam', 'Sam', 'admin'), 'GET', '/ideas');
+    expect(back.statusCode).toBe(200);
+    expect(back.json().themes).toEqual([{ id: typed, name: SECRET }]);
   });
 });
 
@@ -270,6 +350,20 @@ describe('a kid\'s run is done by an adult, never by the kid', () => {
     expect((await call(sam, 'PUT', '/people/p_kid1/first-visit', { open: false })).json()).toEqual({ open: false });
     // a kid has no brain: their themes are no ideas there
     expect((await call(alex, 'GET', '/people/p_kid1/brain')).statusCode).toBe(404);
+  });
+
+  it('the starter list follows the kid\'s age band: the youngest get fewer, no birth year or over 12 every one', async () => {
+    const { call, as, db } = await app();
+    const year = new Date().getUTCFullYear();
+    db.insert(t.person).values([
+      { id: 'p_baby', name: 'Kid 2', role: 'kid', handle: 'kid2', birthYear: year - 1 },
+      { id: 'p_kid_none', name: 'Kid 3', role: 'kid', handle: 'kid3', birthYear: null },
+      { id: 'p_kid_old', name: 'Kid 4', role: 'kid', handle: 'kid4', birthYear: year - 13 },
+    ]).run();
+    const keys = async (id: string) => (await call(as('p_alex'), 'GET', `/people/${id}/first-visit`)).json().starter.map((x: { key: string }) => x.key);
+    expect(await keys('p_baby')).toEqual([...KIDS_BANDS['0-2']]);
+    expect(KIDS_BANDS['0-2'].length).toBeLessThan(KIDS_THEMES.length);
+    for (const id of ['p_kid_none', 'p_kid_old']) expect(await keys(id), id).toEqual(Object.keys(STARTERS.en!.kids));
   });
 
   it('a kid gets 403 on every first-visit route, standalone and under HomersLab', async () => {
@@ -303,7 +397,7 @@ describe('read books, by title', () => {
     expect(db.select().from(t.book).all()).toHaveLength(books + 1);
     db.update(t.reading).set({ finishedAt: '2025-03-01' }).where(eq(t.reading.personId, 'p_sam')).run();
     expect((await call(sam, 'POST', '/people/p_sam/read-books', lantern)).json().reading.finishedAt).toBe('2025-03-01');
-    for (const bad of [{}, { title: '' }, { title: 'x'.repeat(301) }, { title: 'A\nB' }, { title: 'Ok', isbn13: '123' }, { title: 'Ok', shelf: 'top' }]) {
+    for (const bad of [{}, { title: '' }, { title: 'x'.repeat(301) }, { title: 'A\nB' }, { title: 'Right\u202eleft' }, { title: 'Zero\u200bwidth' }, { title: ` ${'x'.repeat(300)} ` }, { title: 'Ok', isbn13: '123' }, { title: 'Ok', shelf: 'top' }]) {
       expect((await call(sam, 'POST', '/people/p_sam/read-books', bad)).statusCode, JSON.stringify(bad)).toBe(400);
     }
   });

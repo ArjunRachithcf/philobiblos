@@ -133,7 +133,8 @@ export function editIdea(db: Db, ideaId: string, body: unknown, by: string | nul
   if (!idea || idea.mergedInto) throw new KnowledgeError(404, 'no such idea');
 
   if (b.name !== undefined) {
-    const name = typeof b.name === 'string' ? b.name.replace(/\s+/g, ' ').trim() : '';
+    // At most NAME_MAX as sent too, as the OpenAPI schema says (60 once trimmed alone would take more).
+    const name = typeof b.name === 'string' && b.name.length <= NAME_MAX ? b.name.replace(/\s+/g, ' ').trim() : '';
     if (!name || name.length > NAME_MAX) throw new KnowledgeError(400, `name: 1 to ${NAME_MAX} characters`);
     if (db.select().from(t.idea).where(and(eq(t.idea.name, name), ne(t.idea.id, ideaId))).get()) throw new KnowledgeError(409, 'another idea has that name: merge into it instead');
     db.update(t.idea).set({ name }).where(eq(t.idea.id, ideaId)).run();
