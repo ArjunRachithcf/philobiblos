@@ -7,12 +7,13 @@ import { readdirSync, readFileSync } from 'node:fs';
 import { fileURLToPath } from 'node:url';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { eq } from 'drizzle-orm';
-import { FIELDS, fakeModel, type ModelRequest } from '@philobiblos/ai';
+import { FIELDS, JOBS, fakeModel, type ModelRequest } from '@philobiblos/ai';
 import { buildApp, type BuiltApp } from '../src/app';
 import { loadConfig } from '../src/config';
 import type { Db } from '../src/db/open';
 import * as t from '../src/db/schema';
 import { AiJobs } from '../src/ai/jobs';
+import { SentenceAi } from '../src/ai/sentences';
 import { modelFor } from '../src/ai/model';
 import { AiBudget, AiError, runAi } from '../src/ai/run';
 import { CLAUDE_KEY, DEFAULT_JOBS, aiView, leaves, leavesVersion } from '../src/ai/settings';
@@ -103,6 +104,13 @@ describe('a sentence is its writer\'s', () => {
     expect((await call(sam, 'GET', '/people/p_sam/sentences')).json().sentences.map((x: Sentence) => x.text)).toEqual([SECRET]);
   });
 
+  it('an adult sees only the sentences they wrote themselves, even a row someone else wrote for them', async () => {
+    const { call, sam, db } = await app({ ai: 'off' });
+    db.insert(t.sentence).values({ id: 'se_other', personId: 'p_sam', writtenBy: 'p_alex', text: SECRET, createdAt: new Date().toISOString(), proposedAt: new Date().toISOString(), proposedBy: 'match' }).run();
+    expect((await call(sam, 'GET', '/people/p_sam/sentences')).body).not.toContain(SECRET_WORD);
+    expect((await call(sam, 'DELETE', '/people/p_sam/sentences/se_other')).statusCode).toBe(404);
+  });
+
   it('it is in no other adult\'s answer: every GET they can make, standalone and under HomersLab', async () => {
     const a = await app({ ai: 'off' });
     const id = (await a.call(a.sam, 'POST', '/people/p_sam/sentences', { text: SECRET })).json().id;
@@ -189,6 +197,13 @@ describe('the AI: one person\'s sentence, in their own request only, as untruste
     expect(a.db.select().from(t.candidate).all()).toHaveLength(candidatesBefore);
     expect((await a.call(a.sam, 'GET', '/people/p_sam/brain')).json()).toEqual(brainBefore);
     expect((await a.call(a.sam, 'GET', '/people/p_sam/first-visit')).json().themes).toEqual([]);
+  });
+
+  it('the job keeps at most 5 themes and 5 titles, whatever an answer holds', () => {
+    const input = { sentence: 'x', audience: 'adult' as const, starters: [], ownThemes: [], ideaVocabulary: [] };
+    const o = { themes: Array.from({ length: 8 }, (_, i) => ({ name: `Theme ${i}` })), titles: Array.from({ length: 8 }, (_, i) => ({ title: `Title ${i}` })) };
+    const c = JOBS.readSentence.clean(o, input, 0);
+    expect(c.ok && [c.out.themes.length, c.out.titles.length]).toEqual([5, 5]);
   });
 
   it('a kid\'s themes from the AI are only the kids\' list for their age band, or their own', async () => {
@@ -294,6 +309,18 @@ describe('without AI: plain matching against the vocabulary', () => {
     expect(t2.proposals.map((p) => p.name)).toEqual([]);
   });
 
+  it('an idea only someone\'s private rows use (its name may come from their takeaways) is never matched nor sent', async () => {
+    for (const ai of ['off', 'on'] as const) {
+      const a = await app(ai === 'on' ? { answer: answer() } : { ai: 'off' });
+      a.db.insert(t.idea).values({ id: 'i_private', name: 'Velloran charts' }).run();
+      a.db.insert(t.bookIdea).values({ bookId: 'b_tide', ideaId: 'i_private', layer: 'core', confidence: 1, state: 'confirmed', privateTo: 'p_alex' }).run();
+      await a.call(a.sam, 'POST', '/people/p_sam/sentences', { text: 'velloran charts' });
+      const [s] = await a.settled(a.sam, 'p_sam');
+      if (ai === 'off') expect(s!.proposals).toEqual([]);
+      else expect(a.requests.find((r) => r.job === 'readSentence')!.user).toContain('<untrusted source="ideaVocabulary">\n["Markets and value"]\n</untrusted>');
+    }
+  });
+
   it('a German household: the German names, found by the German or the English word', async () => {
     const a = await app({ cfg: standalone({ PHILOBIBLOS_LOCALE: 'de-CH' }), ai: 'off' });
     const s = (await a.call(a.sam, 'POST', '/people/p_sam/sentences', { text: 'Etwas über Geschichte, or history' })).json() as Sentence;
@@ -379,10 +406,11 @@ describe('kids: adults write sentences only for a kid under 13, by birth year', 
         expect(r.body).not.toContain('Written while');
       }
       // a sentence left waiting from before is not read now
-      a.db.update(t.sentence).set({ proposedAt: null }).where(eq(t.sentence.id, s.id)).run();
+      a.db.insert(t.sentence).values({ id: 'se_waiting', personId: 'p_kid1', writtenBy: 'p_alex', text: 'Written before, still waiting', createdAt: new Date().toISOString() }).run();
       await a.call(a.sam, 'POST', '/people/p_sam/sentences', { text: 'Mine' });
       await a.settled(a.sam, 'p_sam');
-      expect(a.requests.slice(before).some((r) => r.user.includes('Written while'))).toBe(false);
+      expect(a.requests.slice(before).some((r) => r.user.includes('Written'))).toBe(false);
+      expect(a.db.select().from(t.sentence).where(eq(t.sentence.id, 'se_waiting')).get()!.proposedAt).toBeNull();
     }
   });
 
@@ -393,6 +421,14 @@ describe('kids: adults write sentences only for a kid under 13, by birth year', 
     expect((await a.call(a.alex, 'GET', '/people/p_sam/sentences')).json().sentences).toEqual([]);
     expect((await a.call(a.alex, 'DELETE', `/people/p_sam/sentences/${own.id}`)).statusCode).toBe(404);
     await scanGets(a.call, a.alex, 'p_sam', own.id);
+    // their own words waiting for the AI are not read while they are a kid
+    const m = fakeModel(answer());
+    a.db.insert(t.sentence).values({ id: 'se_own_waiting', personId: 'p_sam', writtenBy: 'p_sam', text: `${SECRET}, still waiting`, createdAt: new Date().toISOString() }).run();
+    a.db.update(t.householdSettings).set({ aiProvider: 'ollama' }).run();
+    await new SentenceAi(a.db, standalone(), { model: () => m }).kick();
+    expect(m.requests).toEqual([]);
+    a.db.update(t.householdSettings).set({ aiProvider: 'none' }).run();
+    a.db.delete(t.sentence).where(eq(t.sentence.id, 'se_own_waiting')).run();
     const adults = (await a.call(a.alex, 'POST', '/people/p_sam/sentences', { text: 'Written by Alex for them' })).json();
     expect((await a.call(a.alex, 'GET', '/people/p_sam/sentences')).json().sentences.map((x: Sentence) => x.id)).toEqual([adults.id]);
     expect((await a.call(a.alex, 'PATCH', '/people/p_sam', { role: 'adult' })).statusCode).toBe(200);
