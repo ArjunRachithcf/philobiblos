@@ -72,12 +72,12 @@ const ISBN13 = /^97[89]\d{10}$/;
 /**
  * A string field fit to keep, or null: dropped when it holds a piece of the delivery address, or a run of 12 or more
  * digits (whatever separates them: up to three characters that are neither letters nor digits) other than one
- * ISBN/EAN as the whole field. Applied after NFKC and with format characters stripped, so look-alike digits and
- * invisible separators count too. Bounded to 300 characters.
+ * ISBN/EAN as the whole field. Applied after NFKC and with invisible characters stripped (format and default-ignorable
+ * ones), so look-alike digits and invisible separators count too. Bounded to 300 characters.
  */
 export function safeField(v: unknown, address: string[]): string | null {
   if (typeof v !== 'string') return null;
-  // Kept as written (NFKC, format characters gone: Bücher stays Bücher); checked with its diacritics folded.
+  // Kept as written (NFKC, invisible characters gone, format and default-ignorable ones: Bücher stays Bücher); checked with its diacritics folded.
   const out = v.normalize('NFKC').replace(/[\p{Cf}\p{Default_Ignorable_Code_Point}]/gu, '').replace(/[\r\n\t]+/g, ' ').trim().slice(0, 300);
   const s = fold(out);
   if (!s) return null;

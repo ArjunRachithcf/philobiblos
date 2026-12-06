@@ -202,6 +202,14 @@ describe('the shop\'s order mails and invoices', () => {
     expect(htmlLines('a<br>b</p>c<brx>d<BR/>e')).toBe('a\nb\nc d\ne');
     expect(ownLines(`CHF 1.00 ${'x'.repeat(1001)}`)).toBeNull();
   });
+
+  it('the household\'s quoted request stays out when an invisible character splits its reply marker (philobiblos#72)', () => {
+    for (const c of ['\u200B', '\u034F', '\u3164', '\uFFA0', '\uFE0F', '\u{E0100}']) {
+      expect(ownLines(`Your books are ready.\n-----Orig${c}inal Message-----\nFrom: us\nThe Long Tide of Markets`), JSON.stringify(c)).toEqual(['Your books are ready.']);
+      expect(ownLines(`Your books are ready.\nOn Monday, a reader wr${c}ote:\nThe Long Tide of Markets`), JSON.stringify(c)).toEqual(['Your books are ready.']);
+      expect(ownLines(`Total CHF${c} 19.90`), JSON.stringify(c)).toEqual(['Total CHF 19.90']);
+    }
+  });
 });
 
 describe('amounts with the connector\'s currency\'s own decimals (philobiblos#62)', () => {

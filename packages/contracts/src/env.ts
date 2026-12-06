@@ -54,15 +54,17 @@ const defaultWarn: Warn = (m) => process.emitWarning(m, { type: 'DeprecationWarn
 export function resolveEnv(env: Env = process.env, warn: Warn = defaultWarn): Env {
   const out: Env = { ...env };
   const read: string[] = [], ignored: string[] = [];
-  const newSet = (suffix: string) => {
-    const group = SETTINGS.find((g) => g.includes(suffix)) ?? [suffix];
-    return group.some((s) => set(env[ENV_PREFIX + s]));
-  };
+  const groupOf = (suffix: string) => SETTINGS.find((g) => g.includes(suffix)) ?? [suffix];
+  const newSet = (suffix: string) => groupOf(suffix).some((s) => set(env[ENV_PREFIX + s]));
   for (const [k, v] of Object.entries(env)) {
     if (!k.startsWith(LEGACY_ENV_PREFIX) || !set(v)) continue;
     const suffix = k.slice(LEGACY_ENV_PREFIX.length);
-    if (newSet(suffix)) ignored.push(k);
-    else { out[ENV_PREFIX + suffix] = v; read.push(k); }
+    if (newSet(suffix)) { ignored.push(k); continue; }
+    // The old name is the setting now: a blank new name of the same setting (empty, or white space only) goes, so it
+    // never wins over it where the setting is picked (an old key file beside PHILOBIBLOS_SEALING_KEY=" "; philobiblos#33).
+    for (const s of groupOf(suffix)) if (env[ENV_PREFIX + s] !== undefined) delete out[ENV_PREFIX + s];
+    out[ENV_PREFIX + suffix] = v;
+    read.push(k);
   }
   if (env[IN_IMAGE] === '1') for (const [k, v] of Object.entries(IMAGE_DEFAULTS)) if (!set(out[k])) out[k] = v;
   if ((read.length || ignored.length) && !warned) {

@@ -82,6 +82,17 @@ describe('SHELF_* (until 0.2.0)', () => {
       for (const k of ['PHILOBIBLOS_DATA_DIR', 'PHILOBIBLOS_DB_FILE', 'PHILOBIBLOS_KEYS_DIR']) {
         expect(() => loadConfig({ [k]: blank }), `${k}=${JSON.stringify(blank)}`).toThrow(new RegExp(`${k} is set but empty`));
       }
+      // A blank new name never wins over an old name of the same setting, whichever of its names each is: the old key file
+      // and the old password file are the ones used, as the warning says.
+      const said: string[] = [];
+      resetLegacyEnvWarning();
+      const env = resolveEnv({ PHILOBIBLOS_SEALING_KEY: blank, SHELF_SEALING_KEY_FILE: '/old/sealing.key', PHILOBIBLOS_IMAP_PASSWORD: blank, SHELF_IMAP_PASSWORD_FILE: '/old/imap.pass' }, (m) => said.push(m));
+      expect(env).toMatchObject({ PHILOBIBLOS_SEALING_KEY_FILE: '/old/sealing.key', PHILOBIBLOS_IMAP_PASSWORD_FILE: '/old/imap.pass' });
+      expect(env).not.toHaveProperty('PHILOBIBLOS_SEALING_KEY');
+      expect(env).not.toHaveProperty('PHILOBIBLOS_IMAP_PASSWORD');
+      expect(said[0]).toContain('read SHELF_IMAP_PASSWORD_FILE, SHELF_SEALING_KEY_FILE as');
+      expect(said[0]).not.toContain('ignored');
+      expect(loadConfig({ PHILOBIBLOS_SEALING_KEY: blank, SHELF_SEALING_KEY_FILE: '/old/sealing.key' }).sealingKey).toEqual({ file: '/old/sealing.key', create: false });
       // An old name of white space only is read from no more than an empty one.
       expect(resolveEnv({ SHELF_DATA_DIR: blank, PHILOBIBLOS_IN_IMAGE: '1' }, () => {}).PHILOBIBLOS_DATA_DIR).toBe('/data');
     }
