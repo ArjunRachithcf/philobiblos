@@ -598,6 +598,44 @@ export const aiRun = sqliteTable('ai_run', {
   shareTokenId: text('share_token_id').references(() => shareToken.id, { onDelete: 'set null' }),
 }, (t) => [index('ai_run_cache').on(t.job, t.promptVersion, t.inputHash), index('ai_run_spend').on(t.provider, t.startedAt)]);
 
+// A person's free sentences (philobiblos#34 slice 7, ADR 0011): what they feel and want to read about, in their own
+// words, private to them (a kid's under 13, written by the household's adults, to those adults: knowledge/sentences.ts).
+// Who sees one follows from `written_by`: an adult's own are the ones they wrote; a kid's are the ones adults wrote, so
+// a person's own words are never shown to anyone while they are a kid, and back when they are an adult again.
+export const sentence = sqliteTable('sentence', {
+  id: text('id').primaryKey(),
+  personId: text('person_id').notNull().references(() => person.id, { onDelete: 'cascade' }),
+  writtenBy: text('written_by').references(() => person.id, { onDelete: 'set null' }),
+  text: text('text').notNull(),
+  createdAt: text('created_at').notNull(),
+  // When its proposals were made (null: the AI is still to read it), and by what: the AI, or plain matching.
+  proposedAt: text('proposed_at'),
+  proposedBy: text('proposed_by', { enum: ['ai', 'match'] }),
+  // The AI run that read it: its stored answer is forgotten with the sentence.
+  runId: text('run_id').references(() => aiRun.id, { onDelete: 'set null' }),
+}, (t) => [
+  index('sentence_person').on(t.personId, t.createdAt),
+  check('sentence_proposed_by', sql`${t.proposedBy} IS NULL OR ${t.proposedBy} IN ('ai','match')`),
+]);
+
+// What a sentence's reading proposed: a theme by name or a book by title. It counts nowhere (no theme, no backlog row)
+// until its person taps it (`taken`); then it is an ordinary theme or backlog candidate.
+export const sentenceProposal = sqliteTable('sentence_proposal', {
+  id: text('id').primaryKey(),
+  sentenceId: text('sentence_id').notNull().references(() => sentence.id, { onDelete: 'cascade' }),
+  kind: text('kind', { enum: ['theme', 'title'] }).notNull(),
+  // A theme's name, or a book's title.
+  name: text('name').notNull(),
+  author: text('author'),
+  why: text('why'),
+  state: text('state', { enum: ['proposed', 'taken', 'dismissed'] }).notNull().default('proposed'),
+  decidedAt: text('decided_at'),
+}, (t) => [
+  index('sentence_proposal_sentence').on(t.sentenceId),
+  check('sentence_proposal_kind', sql`${t.kind} IN ('theme','title')`),
+  check('sentence_proposal_state', sql`${t.state} IN ('proposed','taken','dismissed')`),
+]);
+
 export const jobRun = sqliteTable('job_run', {
   id: text('id').primaryKey(),
   job: text('job').notNull(),

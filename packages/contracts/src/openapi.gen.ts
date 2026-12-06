@@ -427,6 +427,67 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/people/{personId}/sentences": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                personId: string;
+            };
+            cookie?: never;
+        };
+        /** Free sentences (ADR 0011, philobiblos#34 slice 7): what a person wrote they feel and want to read about, newest first, each with what reading it proposed. Private to their writer: your own, and a kid's under 13 by birth year (the year they turn 13 counts as 13), which the household's adults write and see. Another adult's is 404, as an unknown person; a kid of 13 or more, or one with no birth year, is 403. */
+        get: operations["listSentences"];
+        put?: never;
+        /** Writes a sentence, private to its person (a kid's to the household's adults). With the AI on, it is read in the background (`pending` until then: the AI's request holds this sentence and this person's lists only, in an untrusted block); without it, or past 20 AI reads of a person's sentences a day, plain matching against the vocabulary proposes at once. Every proposal counts nowhere until it is taken. At most 30 a person (409). Your own, and a kid's under 13; another adult's is 404, an older kid's 403. */
+        post: operations["writeSentence"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/people/{personId}/sentences/{sentenceId}": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                personId: string;
+                sentenceId: string;
+            };
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        post?: never;
+        /** Removes a sentence, its proposals and what the AI answered for it (proposals taken stay as the themes and backlog books they made). Your own, and a kid's under 13; anyone else's is 404, as an unknown one; an older kid's 403. */
+        delete: operations["removeSentence"];
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/people/{personId}/sentences/{sentenceId}/proposals/{proposalId}": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                personId: string;
+                sentenceId: string;
+                proposalId: string;
+            };
+            cookie?: never;
+        };
+        get?: never;
+        /** The tap: `taken` makes a proposed theme the person's (as if typed: a starter theme's name is that theme; one they have stays) or puts a proposed book in their backlog (origin ai); `dismissed` does nothing else. Until then a proposal counts nowhere. Your own, and a kid's under 13; another adult's is 404, an older kid's 403. */
+        put: operations["decideSentenceProposal"];
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/people/{personId}/read-books": {
         parameters: {
             query?: never;
@@ -1796,6 +1857,33 @@ export interface components {
             id: string;
             name: string;
         };
+        Sentence: {
+            id: string;
+            text: string;
+            /** Format: date-time */
+            createdAt: string;
+            /** @description the AI is still to read it */
+            pending: boolean;
+            /**
+             * @description who proposed: the AI, or plain matching against the vocabulary
+             * @enum {unknown}
+             */
+            proposedBy: "ai" | "match" | null;
+            proposals: components["schemas"]["SentenceProposal"][];
+        };
+        SentenceProposal: {
+            id: string;
+            /** @enum {unknown} */
+            kind: "theme" | "title";
+            /** @description a theme's name, or a book's title */
+            name: string;
+            author: string | null;
+            why: string | null;
+            /** @enum {unknown} */
+            state: "proposed" | "taken" | "dismissed";
+            /** @description a theme the person has already */
+            has: boolean;
+        };
         Proposals: {
             links: {
                 from: components["schemas"]["BookRef"];
@@ -2224,6 +2312,8 @@ export interface components {
                 takeaways?: boolean;
                 /** @description whether any AI (local or not) may read your takeaways; off unless you turn it on */
                 takeawaysToAi?: boolean;
+                /** @description whether Claude (when the household turned it on) may read your own free sentences; off unless you turn it on. The household's own AI (Ollama) and plain matching read them either way; a kid's sentences never go to Claude */
+                sentencesToClaude?: boolean;
                 fiction?: boolean;
                 weights?: {
                     [key: string]: number;
@@ -3645,6 +3735,231 @@ export interface operations {
             403: components["responses"]["Forbidden"];
             /** @description No such theme */
             404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Error"];
+                };
+            };
+        };
+    };
+    listSentences: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                personId: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description OK */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": {
+                        sentences: components["schemas"]["Sentence"][];
+                        /** @description the most sentences a person has */
+                        max: number;
+                        /** @description the most characters a sentence has */
+                        length: number;
+                    };
+                };
+            };
+            401: components["responses"]["Unauthorized"];
+            /** @description A kid, or (for a kid's) a kid of 13 or more */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Error"];
+                };
+            };
+            /** @description No such person, or another adult */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Error"];
+                };
+            };
+        };
+    };
+    writeSentence: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                personId: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": {
+                    /** @description at most 500 characters as sent, at least 1 once trimmed; one line, no control, bidi or default-ignorable characters */
+                    text: string;
+                };
+            };
+        };
+        responses: {
+            /** @description Written */
+            201: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Sentence"];
+                };
+            };
+            /** @description Bad request */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Error"];
+                };
+            };
+            401: components["responses"]["Unauthorized"];
+            /** @description A kid, or (for a kid's) a kid of 13 or more */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Error"];
+                };
+            };
+            /** @description No such person, or another adult */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Error"];
+                };
+            };
+            /** @description At most 30 sentences a person */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Error"];
+                };
+            };
+        };
+    };
+    removeSentence: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                personId: string;
+                sentenceId: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Removed */
+            204: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            401: components["responses"]["Unauthorized"];
+            /** @description A kid, or (for a kid's) a kid of 13 or more */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Error"];
+                };
+            };
+            /** @description No such sentence */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Error"];
+                };
+            };
+        };
+    };
+    decideSentenceProposal: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                personId: string;
+                sentenceId: string;
+                proposalId: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": {
+                    /** @enum {unknown} */
+                    state: "taken" | "dismissed";
+                };
+            };
+        };
+        responses: {
+            /** @description Decided */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": {
+                        proposal: components["schemas"]["SentenceProposal"];
+                        theme?: components["schemas"]["Theme"];
+                        candidateId?: string;
+                    };
+                };
+            };
+            /** @description Bad request */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Error"];
+                };
+            };
+            401: components["responses"]["Unauthorized"];
+            /** @description A kid, or (for a kid's) a kid of 13 or more */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Error"];
+                };
+            };
+            /** @description No such sentence or proposal */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Error"];
+                };
+            };
+            /** @description Decided already; at most 60 themes a person */
+            409: {
                 headers: {
                     [name: string]: unknown;
                 };

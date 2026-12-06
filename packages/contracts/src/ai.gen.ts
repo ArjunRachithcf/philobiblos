@@ -41,6 +41,29 @@ export interface ProposeLinksOut {
   }[];
 }
 
+export interface ReadSentenceOut {
+  /**
+   * @maxItems 5
+   */
+  themes: {
+    /**
+     * a theme the sentence is about: one from the lists given, or a new name of 1 to 4 plain words
+     */
+    name: string;
+  }[];
+  /**
+   * @maxItems 5
+   */
+  titles: {
+    title: string;
+    author?: string;
+    /**
+     * one plain sentence
+     */
+    why?: string;
+  }[];
+}
+
 export interface SuggestNextOut {
   /**
    * @maxItems 3

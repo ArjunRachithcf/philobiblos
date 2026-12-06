@@ -34,7 +34,7 @@ export interface AiSettings { provider: Provider; jobs: AiJobs; models: AiModels
 
 /** The AI jobs (packages/ai) each of Settings' switches runs; `wildcards` only changes what suggestNext may answer. */
 export const JOBS_OF: Record<Exclude<keyof AiJobs, 'wildcards'>, JobName[]> = {
-  read: ['extractTitles'], link: ['tagBook', 'proposeLinks', 'checkRedundant'], suggest: ['suggestNext'], explain: ['explainPick'],
+  read: ['extractTitles'], link: ['tagBook', 'proposeLinks', 'checkRedundant'], suggest: ['suggestNext', 'readSentence'], explain: ['explainPick'],
 };
 
 const obj = (s: string): Record<string, unknown> => { try { const o = JSON.parse(s) as unknown; return o && typeof o === 'object' && !Array.isArray(o) ? o as Record<string, unknown> : {}; } catch { return {}; } };

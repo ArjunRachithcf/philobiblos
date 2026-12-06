@@ -53,7 +53,7 @@ export interface AiJobOptions extends ModelDeps {
 }
 
 /** The delivery address's pieces, for safeField on every answer; none when nothing is sealed or it does not open. */
-function address(db: Db, cfg: Pick<Config, 'sealingKey' | 'locale'>): string[] {
+export function address(db: Db, cfg: Pick<Config, 'sealingKey' | 'locale'>): string[] {
   try { return addressParts(unseal(db, sealingKey(cfg), SEALED.deliveryAddress), cfg.locale); } catch (e) { if (e instanceof SealError) return []; throw e; }
 }
 

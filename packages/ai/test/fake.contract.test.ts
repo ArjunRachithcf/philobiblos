@@ -8,7 +8,7 @@ const book = { id: 'b1', title: 'A Book', authors: ['A. Writer'] };
 
 describe('contracts/ai', () => {
   it('every schema compiles and the extractTitles fixture is valid', () => {
-    expect(Object.keys(AI_SCHEMAS).sort()).toEqual(['checkRedundant', 'explainPick', 'extractTitles', 'proposeLinks', 'suggestNext', 'tagBook']);
+    expect(Object.keys(AI_SCHEMAS).sort()).toEqual(['checkRedundant', 'explainPick', 'extractTitles', 'proposeLinks', 'readSentence', 'suggestNext', 'tagBook']);
     expect(validateAiOutput('extractTitles', fixture)).toEqual({ ok: true, errors: [] });
   });
   it('invalid output is rejected with a reason', () => {
@@ -36,6 +36,11 @@ describe('FakeProvider', () => {
     expect(validateAiOutput('proposeLinks', links).ok).toBe(true);
     const next = await ai.suggestNext({ brain: { ideas: [] }, backlogTitles: [], owned: [], wildcards: false, max: 3 });
     expect(validateAiOutput('suggestNext', next).ok).toBe(true);
+  });
+  it('readSentence validates: a starter theme the sentence names, no titles', async () => {
+    const out = await ai.readSentence({ sentence: 'Something about history and the sea', audience: 'adult', starters: ['History', 'Nature'], ownThemes: [], ideaVocabulary: [] });
+    expect(out).toEqual({ themes: [{ name: 'History' }], titles: [] });
+    expect(validateAiOutput('readSentence', out).ok).toBe(true);
   });
   it('explainPick stays within 140 characters', async () => {
     const { why } = await ai.explainPick({ pick: book, move: 'connect', buildsOn: Array(30).fill('A Long Title Here'), idea: 'Value' });

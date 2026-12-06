@@ -253,6 +253,7 @@ const FULL: { [J in JobName]: Parameters<typeof buildPrompt<J>>[1] } = {
   suggestNext: { brain: { ideas: [{ name: 'Markets', readCount: 2, layersFilled: ['intro'], gaps: ['core'] }] }, backlogTitles: ['A Ledger'], owned: ['Old Coins'], wildcards: true, max: 3 },
   explainPick: { pick: { id: 'b1', title: 'A Ledger', authors: ['A. Writer'] }, move: 'deepen', buildsOn: ['Old Coins'], idea: 'Markets' },
   checkRedundant: { candidate: { id: 'b1', title: 'A Ledger', authors: ['A. Writer'] }, owned: [{ id: 'b2', title: 'Old Coins', authors: ['B'] }] },
+  readSentence: { sentence: 'Something about the sea and old maps', audience: 'adult', starters: ['History'], ownThemes: ['Maps'], ideaVocabulary: ['Markets'] },
 };
 /** The key paths a request really holds: its <input> block and each <untrusted> block, read back from the bytes. */
 function requestPaths(user: string): Set<string> {

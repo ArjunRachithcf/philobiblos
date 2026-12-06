@@ -88,6 +88,7 @@ const PARAMS: Record<string, Record<string, string>> = {
   getLibrary: { personId: 'p_alex' }, setReading: { personId: 'p_alex', bookId: 'b_tide' },
   importBooks: { personId: 'p_alex' }, getImport: { importId: 'imp_contract' }, acceptImport: { importId: 'imp_contract' },
   getFirstVisit: { personId: 'p_alex' }, setFirstVisit: { personId: 'p_alex' }, pickTheme: { personId: 'p_alex' }, removeTheme: { personId: 'p_alex', themeId: 'th_contract' }, addReadBook: { personId: 'p_alex' },
+  listSentences: { personId: 'p_alex' }, writeSentence: { personId: 'p_alex' }, removeSentence: { personId: 'p_alex', sentenceId: 'se_contract' }, decideSentenceProposal: { personId: 'p_alex', sentenceId: 'se_contract2', proposalId: 'sp_contract' },
   setConnector: { connectorId: 'quillmere' },
   approvePerson: { personId: 'p_wait1' }, declinePerson: { personId: 'p_wait2' }, revokeJoinLink: { id: 'jl_contract' },
   editPerson: { personId: 'p_sam' }, removePerson: { personId: 'p_del' }, invitePerson: { personId: 'p_sam' }, removePasskey: { id: 'pk2' },
@@ -105,6 +106,7 @@ export const nowherePush: Egress = {
 /** Request bodies that name something real in household() where a sample would be refused. */
 const BODIES: Record<string, unknown> = {
   bulkBacklog: { ids: ['p_alex.b_tide'], action: 'reopen' },
+  writeSentence: { text: 'Something calm about the sea' }, decideSentenceProposal: { state: 'dismissed' },
   markOwned: { owned: true },
   reviewLink: { state: 'confirmed' }, reviewBookIdea: { state: 'confirmed' }, reviewIdeaProposal: { state: 'confirmed' }, editIdea: { name: 'Markets and value' },
   addToBacklog: { title: 'Gardens of the Commons', author: 'Tomas Ehrlich' },

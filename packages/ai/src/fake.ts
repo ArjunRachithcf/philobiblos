@@ -1,7 +1,7 @@
 // A provider for tests: deterministic, offline, every output valid against contracts/ai/*.schema.json.
 import extractTitlesFixture from '../../../contracts/ai/fixture.extract_titles.json' with { type: 'json' };
 import type { ExtractTitlesOut, ProposeLinksOut, SuggestNextOut, TagBookOut } from '@philobiblos/contracts';
-import { EXPLAIN_MAX, type AiProvider, type Model, type ModelRequest, type CheckRedundantIn, type ExplainPickIn, type ProposeLinksIn, type SuggestNextIn, type TagBookIn } from './provider';
+import { EXPLAIN_MAX, type AiProvider, type Model, type ModelRequest, type CheckRedundantIn, type ExplainPickIn, type ReadSentenceIn, type ProposeLinksIn, type SuggestNextIn, type TagBookIn } from './provider';
 
 export interface FakeFixtures {
   extractTitles: ExtractTitlesOut;
@@ -53,6 +53,12 @@ export class FakeProvider implements AiProvider {
     return { why: why.slice(0, EXPLAIN_MAX) };
   }
   async checkRedundant(i: CheckRedundantIn) { this.log('checkRedundant', i); return {}; }
+  /** The first starter theme the sentence names, and no titles. */
+  async readSentence(i: ReadSentenceIn) {
+    this.log('readSentence', i);
+    const s = i.sentence.toLowerCase();
+    return { themes: i.starters.filter((n) => s.includes(n.toLowerCase())).slice(0, 1).map((name) => ({ name })), titles: [] };
+  }
 }
 
 /**

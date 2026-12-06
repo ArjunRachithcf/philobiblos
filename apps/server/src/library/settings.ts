@@ -15,6 +15,7 @@ export const DEFAULTS: PersonSettings = {
   counterpoints: true,
   takeaways: true, // ask for one line when a book is marked read
   takeawaysToAi: false, // no AI reads takeaways unless the person turns this on (ADR 0009)
+  sentencesToClaude: false, // Claude reads none of your free sentences unless you turn this on (philobiblos#34 slice 7)
   fiction: false,
 };
 
@@ -36,6 +37,14 @@ function validate(k: keyof PersonSettings, v: unknown): string | null {
     case 'unreadLimit': return Number.isInteger(v) && (v as number) >= 0 && (v as number) <= 50 ? null : 'unreadLimit: a whole number from 0 to 50';
     default: return typeof v === 'boolean' ? null : `${k}: true or false`;
   }
+}
+
+/**
+ * Whether Claude may read this person's free sentences (philobiblos#34 slice 7): an adult who turned on
+ * `sentencesToClaude`; a kid's, never (the household's own AI or plain matching only). Ollama needs no opt-in.
+ */
+export function claudeMayReadSentences(p: Pick<Person, 'role' | 'settingsJson'>): boolean {
+  return p.role !== 'kid' && personSettings(p).sentencesToClaude === true;
 }
 
 /** Applies a partial Settings.person to a person; throws SettingsError with a message for people on a bad value. */

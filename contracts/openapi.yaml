@@ -195,6 +195,34 @@ paths:
       operationId: removeTheme
       summary: 'Unpicks a theme. Your own, and a kid''s; anyone else''s is 404, as an unknown one.'
       responses: { '401': { $ref: '#/components/responses/Unauthorized' }, '403': { $ref: '#/components/responses/Forbidden' }, '204': { description: Removed }, '404': { description: No such theme, content: { application/json: { schema: { $ref: '#/components/schemas/Error' } } } } }
+  /people/{personId}/sentences:
+    parameters: [{ name: personId, in: path, required: true, schema: { type: string } }]
+    get:
+      tags: [household]
+      operationId: listSentences
+      summary: 'Free sentences (ADR 0011, philobiblos#34 slice 7): what a person wrote they feel and want to read about, newest first, each with what reading it proposed. Private to their writer: your own, and a kid''s under 13 by birth year (the year they turn 13 counts as 13), which the household''s adults write and see. Another adult''s is 404, as an unknown person; a kid of 13 or more, or one with no birth year, is 403.'
+      responses: { '401': { $ref: '#/components/responses/Unauthorized' }, '403': { description: 'A kid, or (for a kid''s) a kid of 13 or more', content: { application/json: { schema: { $ref: '#/components/schemas/Error' } } } }, '200': { description: OK, content: { application/json: { schema: { type: object, required: [sentences, max, length], properties: { sentences: { type: array, items: { $ref: '#/components/schemas/Sentence' } }, max: { type: integer, description: 'the most sentences a person has' }, length: { type: integer, description: 'the most characters a sentence has' } } } } } }, '404': { description: 'No such person, or another adult', content: { application/json: { schema: { $ref: '#/components/schemas/Error' } } } } }
+    post:
+      tags: [household]
+      operationId: writeSentence
+      summary: 'Writes a sentence, private to its person (a kid''s to the household''s adults). With the AI on, it is read in the background (`pending` until then: the AI''s request holds this sentence and this person''s lists only, in an untrusted block); without it, or past 20 AI reads of a person''s sentences a day, plain matching against the vocabulary proposes at once. Every proposal counts nowhere until it is taken. At most 30 a person (409). Your own, and a kid''s under 13; another adult''s is 404, an older kid''s 403.'
+      requestBody: { required: true, content: { application/json: { schema: { type: object, required: [text], additionalProperties: false, properties: { text: { type: string, minLength: 1, maxLength: 500, description: 'at most 500 characters as sent, at least 1 once trimmed; one line, no control, bidi or default-ignorable characters' } } } } } }
+      responses: { '401': { $ref: '#/components/responses/Unauthorized' }, '403': { description: 'A kid, or (for a kid''s) a kid of 13 or more', content: { application/json: { schema: { $ref: '#/components/schemas/Error' } } } }, '201': { description: Written, content: { application/json: { schema: { $ref: '#/components/schemas/Sentence' } } } }, '400': { description: Bad request, content: { application/json: { schema: { $ref: '#/components/schemas/Error' } } } }, '404': { description: 'No such person, or another adult', content: { application/json: { schema: { $ref: '#/components/schemas/Error' } } } }, '409': { description: 'At most 30 sentences a person', content: { application/json: { schema: { $ref: '#/components/schemas/Error' } } } } }
+  /people/{personId}/sentences/{sentenceId}:
+    parameters: [{ name: personId, in: path, required: true, schema: { type: string } }, { name: sentenceId, in: path, required: true, schema: { type: string } }]
+    delete:
+      tags: [household]
+      operationId: removeSentence
+      summary: 'Removes a sentence, its proposals and what the AI answered for it (proposals taken stay as the themes and backlog books they made). Your own, and a kid''s under 13; anyone else''s is 404, as an unknown one; an older kid''s 403.'
+      responses: { '401': { $ref: '#/components/responses/Unauthorized' }, '403': { description: 'A kid, or (for a kid''s) a kid of 13 or more', content: { application/json: { schema: { $ref: '#/components/schemas/Error' } } } }, '204': { description: Removed }, '404': { description: No such sentence, content: { application/json: { schema: { $ref: '#/components/schemas/Error' } } } } }
+  /people/{personId}/sentences/{sentenceId}/proposals/{proposalId}:
+    parameters: [{ name: personId, in: path, required: true, schema: { type: string } }, { name: sentenceId, in: path, required: true, schema: { type: string } }, { name: proposalId, in: path, required: true, schema: { type: string } }]
+    put:
+      tags: [household]
+      operationId: decideSentenceProposal
+      summary: 'The tap: `taken` makes a proposed theme the person''s (as if typed: a starter theme''s name is that theme; one they have stays) or puts a proposed book in their backlog (origin ai); `dismissed` does nothing else. Until then a proposal counts nowhere. Your own, and a kid''s under 13; another adult''s is 404, an older kid''s 403.'
+      requestBody: { required: true, content: { application/json: { schema: { type: object, required: [state], additionalProperties: false, properties: { state: { enum: [taken, dismissed] } } } } } }
+      responses: { '401': { $ref: '#/components/responses/Unauthorized' }, '403': { description: 'A kid, or (for a kid''s) a kid of 13 or more', content: { application/json: { schema: { $ref: '#/components/schemas/Error' } } } }, '200': { description: Decided, content: { application/json: { schema: { type: object, required: [proposal], properties: { proposal: { $ref: '#/components/schemas/SentenceProposal' }, theme: { $ref: '#/components/schemas/Theme' }, candidateId: { type: string } } } } } }, '400': { description: Bad request, content: { application/json: { schema: { $ref: '#/components/schemas/Error' } } } }, '404': { description: No such sentence or proposal, content: { application/json: { schema: { $ref: '#/components/schemas/Error' } } } }, '409': { description: 'Decided already; at most 60 themes a person', content: { application/json: { schema: { $ref: '#/components/schemas/Error' } } } } }
   /people/{personId}/read-books:
     parameters: [{ name: personId, in: path, required: true, schema: { type: string } }]
     post:
@@ -671,6 +699,27 @@ components:
         lookups: { type: boolean, description: 'Open Library was on when it was imported (off: matching was local only)' }
         withProposals: { type: array, maxItems: 200, description: 'GET /imports/{importId} only: its books with ideas to accept', items: { type: object, required: [book, ideas], properties: { book: { $ref: '#/components/schemas/BookRef' }, ideas: { type: array, items: { type: object, required: [idea, new], properties: { idea: {type: string}, new: { type: boolean, description: 'a name the household has no idea of yet (it becomes one when accepted)' } } } } } } }
     IdeaRef: { type: object, required: [id, name], properties: { id: {type: string}, name: {type: string} } }
+    Sentence:
+      type: object
+      required: [id, text, createdAt, pending, proposedBy, proposals]
+      properties:
+        id: { type: string }
+        text: { type: string }
+        createdAt: { type: string, format: date-time }
+        pending: { type: boolean, description: 'the AI is still to read it' }
+        proposedBy: { enum: [ai, match, null], description: 'who proposed: the AI, or plain matching against the vocabulary' }
+        proposals: { type: array, items: { $ref: '#/components/schemas/SentenceProposal' } }
+    SentenceProposal:
+      type: object
+      required: [id, kind, name, author, why, state, has]
+      properties:
+        id: { type: string }
+        kind: { enum: [theme, title] }
+        name: { type: string, description: 'a theme''s name, or a book''s title' }
+        author: { type: [string, 'null'] }
+        why: { type: [string, 'null'] }
+        state: { enum: [proposed, taken, dismissed] }
+        has: { type: boolean, description: 'a theme the person has already' }
     Proposals:
       type: object
       required: [links, ideas, newIdeas]
@@ -883,7 +932,7 @@ components:
             usedToday: { type: integer, readOnly: true, description: 'tokens Claude counted in the last 24 hours' }
             leavesAccepted: { type: boolean, readOnly: true, description: 'Claude is on and an admin accepted every line of leaves; while false Claude is not called' }
             jobs: { type: object, properties: { read: {type: boolean}, link: {type: boolean}, suggest: {type: boolean}, explain: {type: boolean}, wildcards: {type: boolean} } }
-        person: { type: object, description: settings of the current person, properties: { mix: { enum: [deepen_connect, deepen_broaden, ai] }, unreadLimit: {type: integer}, counterpoints: {type: boolean}, takeaways: {type: boolean}, takeawaysToAi: { type: boolean, description: 'whether any AI (local or not) may read your takeaways; off unless you turn it on' }, fiction: {type: boolean}, weights: { type: object, additionalProperties: {type: number} } } }
+        person: { type: object, description: settings of the current person, properties: { mix: { enum: [deepen_connect, deepen_broaden, ai] }, unreadLimit: {type: integer}, counterpoints: {type: boolean}, takeaways: {type: boolean}, takeawaysToAi: { type: boolean, description: 'whether any AI (local or not) may read your takeaways; off unless you turn it on' }, sentencesToClaude: { type: boolean, description: 'whether Claude (when the household turned it on) may read your own free sentences; off unless you turn it on. The household''s own AI (Ollama) and plain matching read them either way; a kid''s sentences never go to Claude' }, fiction: {type: boolean}, weights: { type: object, additionalProperties: {type: number} } } }
         kidsThemes: { type: array, items: { type: object, properties: { theme: {type: string}, enabled: {type: boolean} } } }
         cycle:
           type: object

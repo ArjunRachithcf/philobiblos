@@ -454,6 +454,33 @@ CREATE TABLE ai_run (
 CREATE INDEX ai_run_cache ON ai_run (job, prompt_version, input_hash); -- identical input + prompt version reuses the output
 CREATE INDEX ai_run_spend ON ai_run (provider, started_at);
 
+CREATE TABLE sentence (                    -- a free sentence (ADR 0011, philobiblos#34 slice 7): what a person wants to read about
+  id          TEXT PRIMARY KEY NOT NULL,   -- private to them; a kid's (under 13, by birth year) written by and private to the adults
+  person_id   TEXT NOT NULL REFERENCES person(id) ON DELETE CASCADE,
+  written_by  TEXT REFERENCES person(id) ON DELETE SET NULL, -- an adult's own: them; a kid's: an adult (who sees it follows from this)
+  text        TEXT NOT NULL,               -- one plain line, at most 500 characters
+  created_at  TEXT NOT NULL,
+  proposed_at TEXT,                        -- NULL: the AI is still to read it
+  proposed_by TEXT,                        -- 'ai' or 'match' (plain matching against the vocabulary, without AI)
+  run_id      TEXT REFERENCES ai_run(id) ON DELETE SET NULL, -- the run that read it; its stored answer is forgotten with the sentence
+  CHECK (proposed_by IS NULL OR proposed_by IN ('ai','match'))
+);
+CREATE INDEX sentence_person ON sentence(person_id, created_at);
+
+CREATE TABLE sentence_proposal (           -- what reading a sentence proposed; counts nowhere until its person taps it
+  id          TEXT PRIMARY KEY NOT NULL,
+  sentence_id TEXT NOT NULL REFERENCES sentence(id) ON DELETE CASCADE,
+  kind        TEXT NOT NULL,               -- 'theme' (a name) or 'title' (a book)
+  name        TEXT NOT NULL,               -- the theme's name or the book's title
+  author      TEXT,
+  why         TEXT,
+  state       TEXT NOT NULL DEFAULT 'proposed', -- 'taken': a theme or a backlog candidate now; 'dismissed'
+  decided_at  TEXT,
+  CHECK (kind IN ('theme','title')),
+  CHECK (state IN ('proposed','taken','dismissed'))
+);
+CREATE INDEX sentence_proposal_sentence ON sentence_proposal(sentence_id);
+
 CREATE TABLE job_run (
   id TEXT PRIMARY KEY NOT NULL, job TEXT NOT NULL, status TEXT NOT NULL, detail TEXT, started_at TEXT NOT NULL, finished_at TEXT,
   period TEXT                                -- a scheduled run's period ('YYYY-MM' for the monthly refresh); null when run by hand

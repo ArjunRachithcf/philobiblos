@@ -6,10 +6,11 @@ import proposeLinksSchema from '../../../contracts/ai/propose_links.schema.json'
 import suggestNextSchema from '../../../contracts/ai/suggest_next.schema.json' with { type: 'json' };
 import explainPickSchema from '../../../contracts/ai/explain_pick.schema.json' with { type: 'json' };
 import checkRedundantSchema from '../../../contracts/ai/check_redundant.schema.json' with { type: 'json' };
-import type { CheckRedundantOut, ExplainPickOut, ExtractTitlesOut, ProposeLinksOut, SuggestNextOut, TagBookOut } from './ai.gen';
+import readSentenceSchema from '../../../contracts/ai/read_sentence.schema.json' with { type: 'json' };
+import type { CheckRedundantOut, ExplainPickOut, ExtractTitlesOut, ProposeLinksOut, ReadSentenceOut, SuggestNextOut, TagBookOut } from './ai.gen';
 import type { components } from './openapi.gen';
 
-export type { CheckRedundantOut, ExplainPickOut, ExtractTitlesOut, ProposeLinksOut, SuggestNextOut, TagBookOut } from './ai.gen';
+export type { CheckRedundantOut, ExplainPickOut, ExtractTitlesOut, ProposeLinksOut, ReadSentenceOut, SuggestNextOut, TagBookOut } from './ai.gen';
 
 export const AI_SCHEMAS = {
   extractTitles: extractTitlesSchema,
@@ -18,6 +19,7 @@ export const AI_SCHEMAS = {
   suggestNext: suggestNextSchema,
   explainPick: explainPickSchema,
   checkRedundant: checkRedundantSchema,
+  readSentence: readSentenceSchema,
 } as const;
 
 /** Every job's output has a JSON schema in contracts/ai/. */
@@ -29,6 +31,7 @@ export interface JobOutputs {
   suggestNext: SuggestNextOut;
   explainPick: ExplainPickOut;
   checkRedundant: CheckRedundantOut;
+  readSentence: ReadSentenceOut;
 }
 
 const ajv = new Ajv2020({ allErrors: true, strict: false });
