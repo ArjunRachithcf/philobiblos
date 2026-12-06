@@ -12,16 +12,21 @@ export function textKey(s: string): string {
     .replace(/[^\p{L}\p{N}\p{M}]/gu, '');
 }
 
+/** Goodreads' series suffix: "(Series, #2)", "(Series #2.5)", "(Series, #1-3)". */
+const SERIES = /\([^()]*#\s*\d[\d.]*(?:\s*[-–]\s*\d[\d.]*)?\)\s*$/u;
+
 /**
  * A title as matching compares it: "Surname, F: Title" read as its title, Goodreads' series suffix at its end ("(Coastlines,
- * #2)", "(Coastlines #2.5)") left out, then textKey. Any other parenthesis counts ("Collected Poems (Volume 1)" and "(Volume
- * 2)" are two books, in every script). A title that is only that suffix keeps it; one with no letter or digit at all ("🔥")
- * is its own NFC lower-case text, marked with "=" so it never equals a key of letters (no two such titles are one).
- * Linear: one anchored prefix, and a suffix of non-parentheses.
+ * #2)", "(Coastlines #2.5)", "(Coastlines, #1-3)": a "#" and a number) left out, then textKey. Any other parenthesis counts
+ * ("Collected Poems (Volume 1)" and "(Volume 2)" are two books, in every script; "Learning (C#)" and "Learning (F#)" too,
+ * philobiblos#88). A title that is only that suffix keeps it; one with no letter or digit at all ("🔥") is its own NFC
+ * lower-case text, marked with "=" so it never equals a key of letters (no two such titles are one).
+ * Linear: one anchored prefix, and a suffix whose number stops at the next "#" (no run of "#" after an unclosed "(" is
+ * tried twice).
  */
 export function titleKey(title: string): string {
   const lower = title.normalize('NFKC').toLowerCase();
-  const bare = lower.replace(/^[\p{L}-]+, \p{L}\.?: /u, '').replace(/\([^()]*#[^()]*\)\s*$/u, '');
+  const bare = lower.replace(/^[\p{L}-]+, \p{L}\.?: /u, '').replace(SERIES, '');
   return textKey(bare) || textKey(lower) || `=${lower.normalize('NFC').trim().replace(/\s+/gu, ' ')}`;
 }
 
