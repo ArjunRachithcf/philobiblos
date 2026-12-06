@@ -205,6 +205,15 @@ describe('a person\'s themes are theirs', () => {
     expect((await call(sam, 'PATCH', `/ideas/${typed}`, { name: 'Philosophy' })).statusCode).toBe(409);
     expect((await call(sam, 'PATCH', `/ideas/${typed}`, { mergeInto: picked })).json()).toEqual({ id: picked, name: 'Philosophy' });
     expect(db.select().from(t.theme).where(eq(t.theme.personId, 'p_sam')).all().map((r) => r.id)).toEqual([picked]);
+
+    // a theme merges only into another of the same person's: not an adult's own into a kid's they act for, nor back
+    const mine = (await call(alex, 'POST', '/people/p_alex/themes', { name: 'Harbour cranes' })).json().id;
+    const kids = (await call(alex, 'POST', '/people/p_kid1/themes', { starter: 'courage' })).json().id;
+    const noInto = await call(alex, 'PATCH', `/ideas/${mine}`, { mergeInto: 'i_nothing' });
+    expect(noInto.statusCode).toBe(404);
+    expect((await call(alex, 'PATCH', `/ideas/${mine}`, { mergeInto: kids })).json()).toEqual(noInto.json());
+    expect((await call(alex, 'PATCH', `/ideas/${kids}`, { mergeInto: mine })).json()).toEqual(noInto.json());
+    expect(db.select().from(t.theme).all().map((r) => r.id)).toEqual(expect.arrayContaining([mine, kids]));
   });
 
   it('picking: once each, a typed starter name is that starter, plain names only, at most 60 a person', async () => {
