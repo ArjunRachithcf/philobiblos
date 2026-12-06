@@ -405,6 +405,25 @@ describe('a decline holds against the rule, until an admin approves them', () =>
     expect((await a.inject({ method: 'POST', url: `/api/people/waiting/${byExternal(db2, 'hl-jo')!.id}/decline`, remoteAddress: PROXY, headers: { ...HL_ALEX, origin: ORIGIN } })).statusCode).toBe(403);
   });
 
+  it('the key is pinned: HKDF-SHA-256 of the sealing key, no salt, info "declined-person", never the join codes\' key', async () => {
+    const { createHmac } = await import('node:crypto');
+    const { codeKey } = await import('../src/household/join-code');
+    const sealing = Buffer.from(TEST_SEALING_KEY, 'base64');
+    // RFC 5869 by hand: extract with a zero salt, then one block of expand.
+    const prk = createHmac('sha256', Buffer.alloc(32)).update(sealing).digest();
+    const okm = createHmac('sha256', prk).update(Buffer.concat([Buffer.from('declined-person'), Buffer.from([1])])).digest();
+    expect(declinedKey(sealing).toString('hex')).toBe(okm.toString('hex'));
+    // The known answer for the test key (32 bytes of 7): a changed info, hash or length fails here.
+    expect(declinedKey(sealing).toString('hex')).toBe('b35b94bb276ad1dce67a3a2a2ccfd0b5cdb43197b987d621a3c45df07e757dfb');
+    expect(declinedKey(sealing).equals(codeKey(sealing))).toBe(false);
+    expect(declinedKey(sealing).equals(sealing)).toBe(false);
+    // And the record: the HMAC of the Homeward id under it.
+    const db = household();
+    const { rememberDecline } = await import('../src/household/declined');
+    rememberDecline(db, declinedKey(sealing), 'hl-jo');
+    expect(db.select().from(t.declinedPerson).all()[0]!.mac).toBe(createHmac('sha256', okm).update('hl-jo').digest('hex'));
+  });
+
   it('without a sealing key to remember declines by, the rule matches no one (fail closed)', async () => {
     const noKey = loadConfig({ ...base, PHILOBIBLOS_EDGE_IDENTITY: 'homerslab-v2', PHILOBIBLOS_SEALING_KEY: '' });
     expect(declinedKeyOf(noKey)).toBeNull();

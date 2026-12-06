@@ -185,6 +185,13 @@ There is no re-encryption step, on purpose: Philobiblos never holds two keys. To
 
 The old rows cannot be opened with the new key (each row carries its key's id, and GCM refuses anything else).
 
+**Under HomersLab a rotation forgets every decline** (philobiblos#34 slice 4b, `household/declined.ts`): a declined
+person is kept only as an HMAC under a key derived from the sealing key, so with a new key no stored record matches, and
+the mail-domain rule would let in, as an adult, anyone declined before whose verified address is at its domain. Before
+rotating, an admin removes the household's mail-domain rule (People → Mail domain; removing needs no fresh sign-in), and
+removes in Homeward anyone declined who must stay out. After the rotation, the rule is set again only once that is done;
+until then everyone the edge sends waits for an admin. The old `declined_person` rows match nothing and may be left.
+
 ## The rename from Shelf
 
 The app was called Shelf until 2026-11-16 (philobiblos#30). What carries over, for one release (every 0.1.x; 0.2.0 drops
