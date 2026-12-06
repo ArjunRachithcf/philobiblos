@@ -1,7 +1,8 @@
 // The AI reads free sentences (philobiblos#34 slice 7, knowledge/sentences.ts): one sentence per request, for its person
 // (ai_run.person_id), through runAi like every job. Turned on and off with Settings' `suggest` switch (ai/settings.ts
 // JOBS_OF), so with Claude its "what leaves" holds the sentences line and an earlier acceptance without it no longer
-// covers Claude (ai/model.ts). Reads one sentence at a time, in the background; a sentence nobody may see any more, or
+// covers Claude (ai/model.ts). Claude reads only an adult's own sentences, and only once that adult turned on
+// `sentencesToClaude` (like takeawaysToAi); a kid's never (the runner refuses both too). Reads one sentence at a time, in the background; a sentence nobody may see any more, or
 // one removed meanwhile, takes nothing. When the AI is off, the model missing, the person's reads for the day used
 // (SENTENCE_AI_DAY) or the run fails, plain matching proposes instead: never nothing, never more than a proposal.
 import type { Model, ReadSentenceIn } from '@philobiblos/ai';
@@ -14,6 +15,7 @@ import { address, type AiJobOptions } from './jobs';
 import { modelFor } from './model';
 import { AiBudget, runAi } from './run';
 import { getAi } from './settings';
+import { claudeMayReadSentences } from '../library/settings';
 
 /** One sentence's request: that sentence, and that person's lists only (knowledge/sentences.ts vocabularyFor). */
 export function sentenceInput(db: Db, p: Person, text: string, language: string, now = new Date()): ReadSentenceIn {
@@ -38,9 +40,15 @@ export class SentenceAi {
     return modelFor(this.db, this.cfg, this.o).model;
   }
 
+  /** The model that may read this person's sentences: Claude only with their own opt-in, and never a kid's. */
+  private modelFor(p: Person): Model | null {
+    const m = this.model();
+    return m && (m.provider !== 'claude' || claudeMayReadSentences(p)) ? m : null;
+  }
+
   /** Whether a new sentence of this person waits for the AI (otherwise plain matching proposes at once). */
   reads(p: Person): boolean {
-    return this.model() !== null && aiReadsToday(this.db, p.id, this.now()) < SENTENCE_AI_DAY;
+    return this.modelFor(p) !== null && aiReadsToday(this.db, p.id, this.now()) < SENTENCE_AI_DAY;
   }
 
   /** Reads the waiting sentences unless a pass is going (which then looks again). Resolves when none waits. */
@@ -56,7 +64,7 @@ export class SentenceAi {
   private async pass(): Promise<void> {
     for (const { row, person } of waitingSentences(this.db, this.now())) {
       const fallback = () => landProposals(this.db, row.id, { themes: plainMatch(this.db, person, row.text, this.language, this.now()).map((name) => ({ name })), titles: [] }, 'match', null, this.now());
-      const model = this.model();
+      const model = this.modelFor(person);
       if (!model) { fallback(); continue; }
       try {
         // Whose request it serves: the sentence's person, so its stored answer is reused for nobody else.

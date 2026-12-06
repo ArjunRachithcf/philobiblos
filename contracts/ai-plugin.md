@@ -35,7 +35,7 @@ export interface AiProvider {
 | `suggestNext` | monthly job | brain summary (ideas, layers, gaps) | ≤ 3 per person; may include 1 wildcard; never owned or in backlog |
 | `explainPick` | after picks | one pick | plain words, no hype |
 | `checkRedundant` | after tagging | owned books in the same idea | e.g. a summary of a book already read |
-| `readSentence` | a person writes a free sentence (philobiblos#34 slice 7) | that one sentence (≤ 500 chars), whether it is a kid's, their starter list, their own themes, an adult's household idea names | ≤ 5 themes (a kid's only from their list or their own) and ≤ 5 titles; proposals only, under Settings' `suggest` switch |
+| `readSentence` | a person writes a free sentence (philobiblos#34 slice 7) | that one sentence (≤ 500 chars), whether it is a kid's, their starter list, their own themes, an adult's household idea names | ≤ 5 themes (a new name ≤ 4 words; a kid's only from their list or their own) and ≤ 5 titles; proposals only, under Settings' `suggest` switch; Claude only with the person's `sentencesToClaude`, never a kid's |
 
 Every job's output has a schema in `ai/`: `explain_pick.schema.json` (`why`, at most 140 characters) and
 `check_redundant.schema.json` (`repeats`, the id of an owned book from the input, and a `reason`) joined the four in M3 g.
@@ -70,7 +70,7 @@ names, owned titles and shared posts. Turning Claude on is an admin's request wi
 lines are stored, and while the list holds a line they do not (a job turned on, a newer Philobiblos that sends more), Claude
 is not called until an admin accepts again. The API key is sealed like the delivery address and never answered back. A
 person's takeaways reach no AI, Ollama included, unless that person turns on `takeawaysToAi` (off by default;
-`apps/server/src/library/ai-context.ts` is the one place that hands them out). A person's free sentence reaches only the request that reads it, for that person, in an `<untrusted>` block, never anyone else's; with Claude it is a line of what leaves, so a household that accepted the list before sentences existed has Claude paused until an admin accepts again. Names of people and kids and the delivery
+`apps/server/src/library/ai-context.ts` is the one place that hands them out). A person's free sentence reaches only the request that reads it, for that person, in an `<untrusted>` block, never anyone else's; Claude reads one only for an adult who turned on `sentencesToClaude` (off by default, like `takeawaysToAi`), and a kid's never (Ollama or plain matching only; the runner refuses otherwise); it is a line of what leaves, so a household that accepted the list before sentences existed has Claude paused until an admin accepts again. Names of people and kids and the delivery
 address never leave.
 
 **Where the output goes** (`apps/server/src/ai/jobs.ts`): `extractTitles` → the share's found books (the Inbox offers

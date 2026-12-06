@@ -8,11 +8,13 @@
 //   route answers 403: adults pick their themes and add their read books only.
 // - Who sees a sentence follows from who wrote it (`written_by`), so nothing needs hiding by hand: a person who becomes
 //   a kid keeps their own sentences, which nobody sees while they are a kid (the kid's adults see only the ones adults
-//   wrote) and which are back when they are an adult again; a kid who becomes an adult loses the ones adults wrote for
-//   them (household/people.ts becameAdult deletes them, with what the AI answered).
+//   wrote) and which are back when they are an adult again; the ones adults wrote for a kid are hidden, never deleted,
+//   once that kid is an adult (or 13): the person never sees what adults wrote about them, and the rows are back for the
+//   adults if they are a kid again. A kid's own sentences wait for a kid sign-in (ADR 0011), never the adults'.
 // - Reading one: with the AI on (ai/sentences.ts), the job readSentence, whose request holds that one sentence, that
 //   person's starter list and own themes and, for an adult, the household's idea names (never anyone's name, never
-//   another person's sentence or themes), the sentence in an <untrusted> block (packages/ai). Without it, or when the
+//   another person's sentence or themes), the sentence in an <untrusted> block (packages/ai). The household's own AI
+//   (Ollama) reads any; Claude only an adult's own who turned on `sentencesToClaude`, and never a kid's. Without it, or when the
 //   run fails or the person's AI reads for the day are used, plain matching against the vocabulary: the household's
 //   ideas (an adult's), Philobiblos's starter themes for them and their own themes, by whole words. Either way the result
 //   is a proposal: it counts nowhere (no theme, no backlog row, no score) until the person, or an adult for a kid, taps it.
@@ -127,7 +129,7 @@ function ownSentence(db: Db, viewerId: string, personId: string, sentenceId: str
 
 /**
  * Forgets sentences: their rows, their proposals (cascade) and what the AI answered for them (the run's stored output;
- * the run itself stays, for the day's spend). household/people.ts uses it too.
+ * the run itself stays, for the day's spend).
  */
 export function forgetSentences(db: Db, rows: { id: string; runId: string | null }[]): void {
   if (!rows.length) return;

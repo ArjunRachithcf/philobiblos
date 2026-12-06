@@ -61,11 +61,11 @@ interface Sentence { id: string; text: string; pending: boolean; proposedBy: str
 type Call = Awaited<ReturnType<typeof app>>['call'];
 
 /** Every GET of the spec as `who` makes it, with `owner`'s id where a person is asked for: none holds the words or the id. */
-async function scanGets(call: Call, who: Record<string, string>, owner: string, sentenceId: string) {
+async function scanGets(call: Call, who: Record<string, string>, owner: string, sentenceId: string, word = SECRET_WORD) {
   for (const o of ops.filter((x) => x.method === 'GET')) {
     const url = request(o).url.replace(/\/people\/p_alex\//, `/people/${owner}/`).replace(/^\/api/, '');
     const r = await call(who, 'GET', url);
-    expect(r.body, url).not.toContain(SECRET_WORD);
+    expect(r.body, url).not.toContain(word);
     expect(r.body, url).not.toContain(sentenceId);
   }
 }
@@ -123,7 +123,7 @@ describe('a sentence is its writer\'s', () => {
   it('only the sentence modules read the tables', () => {
     const src = fileURLToPath(new URL('../src/', import.meta.url));
     const readers = (readdirSync(src, { recursive: true }) as string[]).filter((f) => f.endsWith('.ts') && /\bt\.sentence(Proposal)?\b/.test(readFileSync(src + f, 'utf8')));
-    expect(readers.filter((f) => f !== 'db/schema.ts').sort()).toEqual(['household/people.ts', 'knowledge/sentences.ts']);
+    expect(readers.filter((f) => f !== 'db/schema.ts').sort()).toEqual(['knowledge/sentences.ts']);
   });
 });
 
@@ -204,6 +204,20 @@ describe('the AI: one person\'s sentence, in their own request only, as untruste
     const o = { themes: Array.from({ length: 8 }, (_, i) => ({ name: `Theme ${i}` })), titles: Array.from({ length: 8 }, (_, i) => ({ title: `Title ${i}` })) };
     const c = JOBS.readSentence.clean(o, input, 0);
     expect(c.ok && [c.out.themes.length, c.out.titles.length]).toEqual([5, 5]);
+  });
+
+  it('the job refuses invisible characters in a title, an author or a why (Hangul fillers, variation selectors), and new theme names over 4 words', () => {
+    const input = { sentence: 'x', audience: 'adult' as const, starters: [], ownThemes: ['One two three four five'], ideaVocabulary: [] };
+    const bad = ['Hangul\u3164filler', 'Choseong\u115Ffiller', 'Varia\uFE0Ftion', 'Varia\u{E0100}tion'];
+    const o = {
+      themes: [{ name: 'One two three four' }, { name: 'One two three four five six' }, { name: 'one two three four five' }, ...bad.map((name) => ({ name }))],
+      titles: [...bad.map((title) => ({ title })), { title: 'Kept', author: 'Ines\u3164Varga', why: 'Because\uFE0F so' }, { title: 'Also kept', author: 'Ines Varga', why: 'A plain why.' }],
+    };
+    const c = JOBS.readSentence.clean(o, input, 0);
+    expect(c.ok && c.out).toEqual({
+      themes: [{ name: 'One two three four' }, { name: 'One two three four five' }],
+      titles: [{ title: 'Kept' }, { title: 'Also kept', author: 'Ines Varga', why: 'A plain why.' }],
+    });
   });
 
   it('a kid\'s themes from the AI are only the kids\' list for their age band, or their own', async () => {
@@ -296,6 +310,49 @@ describe('Claude: "what leaves" names the sentences, and an acceptance from befo
   });
 });
 
+describe('Claude reads an adult\'s own sentences only with their own opt-in, and a kid\'s never', () => {
+  /** A stand-in for Claude: the fake model, under Claude's name. */
+  const claudeLike = () => { const m = fakeModel(answer()); return Object.assign(m, { provider: 'claude' as const }); };
+
+  it('no opt-in: no Claude request, plain matching; once they turn it on, Claude reads theirs (and nobody else\'s)', async () => {
+    const m = claudeLike();
+    const a = await app({ answer: answer() });
+    const b = await buildApp(standalone(), a.db, { webauthn: fakeWebAuthn(), push: nowherePush, ai: { model: () => m } });
+    await b.app.ready();
+    open.push(b);
+    const call = (who: Record<string, string>, method: 'GET' | 'POST' | 'PATCH', url: string, payload?: object) => b.app.inject({ method, url: `/api${url}`, headers: who, ...(payload ? { payload } : {}) });
+    expect((await call(a.sam, 'GET', '/settings')).json().person.sentencesToClaude).toBe(false);
+    expect((await call(a.sam, 'POST', '/people/p_sam/sentences', { text: 'About history' })).json()).toMatchObject({ pending: false, proposedBy: 'match' });
+    expect(m.requests).toEqual([]);
+    expect((await call(a.sam, 'PATCH', '/settings', { person: { sentencesToClaude: true } })).statusCode).toBe(200);
+    expect((await call(a.sam, 'POST', '/people/p_sam/sentences', { text: 'About history, for Claude' })).json().pending).toBe(true);
+    await vi.waitFor(() => expect(m.requests).toHaveLength(1));
+    expect(sentenceBlock(m.requests[0]!.user)).toBe(JSON.stringify('About history, for Claude'));
+    // Alex did not turn it on
+    expect((await call(a.alex, 'POST', '/people/p_alex/sentences', { text: 'About markets' })).json()).toMatchObject({ pending: false, proposedBy: 'match' });
+    expect(m.requests).toHaveLength(1);
+  });
+
+  it('a kid\'s sentence never goes to Claude, whatever the adults turned on; the runner refuses it too', async () => {
+    const m = claudeLike();
+    const db = household();
+    db.update(t.person).set({ settingsJson: JSON.stringify({ sentencesToClaude: true }) }).run();
+    const b = await buildApp(standalone(), db, { webauthn: fakeWebAuthn(), push: nowherePush, ai: { model: () => m } });
+    await b.app.ready();
+    open.push(b);
+    const r = await b.app.inject({ method: 'POST', url: '/api/people/p_kid1/sentences', headers: { cookie: sessionCookie(db, 'p_alex'), origin: ORIGIN }, payload: { text: 'Stories about friendship' } });
+    expect(r.json()).toMatchObject({ pending: false, proposedBy: 'match', proposals: [expect.objectContaining({ name: 'Friendship' })] });
+    expect(m.requests).toEqual([]);
+    const input = { sentence: 'x', audience: 'kids' as const, starters: [], ownThemes: [], ideaVocabulary: [] };
+    await expect(runAi(db, m, 'readSentence', input, { budget: new AiBudget(), personId: 'p_kid1' })).rejects.toThrow(/opt-in/);
+    db.update(t.person).set({ settingsJson: '{}' }).where(eq(t.person.id, 'p_sam')).run();
+    await expect(runAi(db, m, 'readSentence', { ...input, audience: 'adult' }, { budget: new AiBudget(), personId: 'p_sam' })).rejects.toThrow(/opt-in/);
+    expect(m.requests).toEqual([]);
+    // the household's own AI reads a kid's
+    await expect(runAi(db, fakeModel(answer()), 'readSentence', input, { budget: new AiBudget(), personId: 'p_kid1' })).resolves.toBeDefined();
+  });
+});
+
 describe('without AI: plain matching against the vocabulary', () => {
   it('names from the starter list, the household\'s ideas and the writer\'s own themes, in the sentence\'s order', async () => {
     const a = await app({ ai: 'off' });
@@ -319,6 +376,23 @@ describe('without AI: plain matching against the vocabulary', () => {
       if (ai === 'off') expect(s!.proposals).toEqual([]);
       else expect(a.requests.find((r) => r.job === 'readSentence')!.user).toContain('<untrusted source="ideaVocabulary">\n["Markets and value"]\n</untrusted>');
     }
+  });
+
+  it('a name under 3 letters is never matched', async () => {
+    const a = await app({ ai: 'off' });
+    await a.call(a.sam, 'POST', '/people/p_sam/themes', { name: 'Ox' });
+    await a.call(a.sam, 'POST', '/people/p_sam/themes', { name: 'Owl' });
+    const s = (await a.call(a.sam, 'POST', '/people/p_sam/sentences', { text: 'an ox and an owl' })).json() as Sentence;
+    expect(s.proposals.map((p) => p.name)).toEqual(['Owl']);
+  });
+
+  it('a reading lands once: a second landing of the same sentence adds nothing', async () => {
+    const a = await app({ ai: 'off' });
+    a.db.insert(t.sentence).values({ id: 'se_twice', personId: 'p_sam', writtenBy: 'p_sam', text: 'history', createdAt: new Date().toISOString() }).run();
+    expect(landProposals(a.db, 'se_twice', { themes: [{ name: 'History' }], titles: [] }, 'ai', null)).toBe(true);
+    expect(landProposals(a.db, 'se_twice', { themes: [{ name: 'Philosophy' }], titles: [] }, 'match', null)).toBe(false);
+    expect(a.db.select().from(t.sentenceProposal).where(eq(t.sentenceProposal.sentenceId, 'se_twice')).all().map((p) => p.name)).toEqual(['History']);
+    expect(a.db.select().from(t.sentence).where(eq(t.sentence.id, 'se_twice')).get()!.proposedBy).toBe('ai');
   });
 
   it('a German household: the German names, found by the German or the English word', async () => {
@@ -414,7 +488,7 @@ describe('kids: adults write sentences only for a kid under 13, by birth year', 
     }
   });
 
-  it('a person who becomes a kid: their own sentences hidden from the kid\'s adults, back when they are an adult again; the adults\' for them go', async () => {
+  it('a person who becomes a kid: their own sentences hidden from the kid\'s adults, back when they are an adult again; the adults\' for them hidden from them, never deleted', async () => {
     const a = await app({ ai: 'off' });
     const own = (await a.call(a.sam, 'POST', '/people/p_sam/sentences', { text: SECRET })).json();
     expect((await a.call(a.alex, 'PATCH', '/people/p_sam', { role: 'kid', birthYear: YEAR - 9 })).statusCode).toBe(200);
@@ -429,15 +503,25 @@ describe('kids: adults write sentences only for a kid under 13, by birth year', 
     expect(m.requests).toEqual([]);
     a.db.update(t.householdSettings).set({ aiProvider: 'none' }).run();
     a.db.delete(t.sentence).where(eq(t.sentence.id, 'se_own_waiting')).run();
-    const adults = (await a.call(a.alex, 'POST', '/people/p_sam/sentences', { text: 'Written by Alex for them' })).json();
+    const adults = (await a.call(a.alex, 'POST', '/people/p_sam/sentences', { text: 'Written by Alex for them, Osterwald' })).json();
     expect((await a.call(a.alex, 'GET', '/people/p_sam/sentences')).json().sentences.map((x: Sentence) => x.id)).toEqual([adults.id]);
     expect((await a.call(a.alex, 'PATCH', '/people/p_sam', { role: 'adult' })).statusCode).toBe(200);
     const sam = a.as('p_sam');
     expect((await a.call(sam, 'GET', '/people/p_sam/sentences')).json().sentences.map((x: Sentence) => x.id)).toEqual([own.id]);
-    expect(a.db.select().from(t.sentence).where(eq(t.sentence.id, adults.id)).get()).toBeUndefined();
+    // what adults wrote about them, they never see; it is kept, not deleted
+    await scanGets(a.call, sam, 'p_sam', adults.id, 'Osterwald');
+    expect((await a.call(sam, 'DELETE', `/people/p_sam/sentences/${adults.id}`)).statusCode).toBe(404);
+    expect(a.db.select().from(t.sentence).where(eq(t.sentence.id, adults.id)).get()).toMatchObject({ writtenBy: 'p_alex' });
+    // a kid again: the adults' are back for the adults, their own hidden again
+    expect((await a.call(a.alex, 'PATCH', '/people/p_sam', { role: 'kid', birthYear: YEAR - 9 })).statusCode).toBe(200);
+    expect((await a.call(a.alex, 'GET', '/people/p_sam/sentences')).json().sentences.map((x: Sentence) => x.id)).toEqual([adults.id]);
+    // 13 by birth year: hidden from everyone, still kept
+    expect((await a.call(a.alex, 'PATCH', '/people/p_sam', { birthYear: YEAR - 13 })).statusCode).toBe(200);
+    expect((await a.call(a.alex, 'GET', '/people/p_sam/sentences')).statusCode).toBe(403);
+    expect(a.db.select().from(t.sentence).where(eq(t.sentence.personId, 'p_sam')).all()).toHaveLength(2);
   });
 
-  it('under HomersLab, a demotion to kid hides their own sentences on the next request', async () => {
+  it('under HomersLab: a demotion to kid hides their own; the no-admin promotion hides the adults\' from them, and a kid again shows them', async () => {
     const { call, db } = await app({ cfg: homerslab(), ai: 'off' });
     const own = (await call(hl('hl-sam', 'Sam', 'adult'), 'POST', '/people/p_sam/sentences', { text: SECRET })).json();
     expect((await call(hl('hl-sam', 'Sam', 'kid'), 'GET', '/me')).statusCode).toBe(403);
@@ -445,7 +529,23 @@ describe('kids: adults write sentences only for a kid under 13, by birth year', 
     const alex = hl('hl-alex', 'Alex', 'admin');
     expect((await call(alex, 'GET', '/people/p_sam/sentences')).json().sentences).toEqual([]);
     await scanGets(call, alex, 'p_sam', own.id);
+    const adults = (await call(alex, 'POST', '/people/p_sam/sentences', { text: 'Written by Alex for them, Osterwald' })).json();
+    // no admin left: Homeward's admin Sam is let in as admin (household/waiting.ts), and sees only their own
+    db.update(t.person).set({ role: 'adult' }).where(eq(t.person.id, 'p_alex')).run();
+    const samAdmin = hl('hl-sam', 'Sam', 'admin');
+    const back = await call(samAdmin, 'GET', '/people/p_sam/sentences');
+    expect(back.statusCode).toBe(200);
+    expect(back.json().sentences.map((x: Sentence) => x.id)).toEqual([own.id]);
+    await scanGets(call, samAdmin, 'p_sam', adults.id, 'Osterwald');
+    expect(db.select().from(t.sentence).where(eq(t.sentence.id, adults.id)).get()).toBeDefined();
+    // Homeward makes them a kid again: the adults' are back for the adults
+    db.update(t.person).set({ role: 'admin' }).where(eq(t.person.id, 'p_alex')).run();
+    expect((await call(hl('hl-sam', 'Sam', 'kid'), 'GET', '/me')).statusCode).toBe(403);
+    // (an adult has no birth year; the kid's is given again)
+    db.update(t.person).set({ birthYear: YEAR - 8 }).where(eq(t.person.id, 'p_sam')).run();
+    expect((await call(alex, 'GET', '/people/p_sam/sentences')).json().sentences.map((x: Sentence) => x.id)).toEqual([adults.id]);
   });
+
 });
 
 describe('bounds', () => {

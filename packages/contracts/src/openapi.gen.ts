@@ -2171,6 +2171,8 @@ export interface components {
                 takeaways?: boolean;
                 /** @description whether any AI (local or not) may read your takeaways; off unless you turn it on */
                 takeawaysToAi?: boolean;
+                /** @description whether Claude (when the household turned it on) may read your own free sentences; off unless you turn it on. The household's own AI (Ollama) and plain matching read them either way; a kid's sentences never go to Claude */
+                sentencesToClaude?: boolean;
                 fiction?: boolean;
                 weights?: {
                     [key: string]: number;

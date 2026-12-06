@@ -1,9 +1,10 @@
 // Free sentences (ADR 0011, philobiblos#34 slice 7): in the first visit, what a person feels and wants to read about, in
 // their own words; Philobiblos proposes themes and books from it (the AI, or plain matching without it), and nothing counts
 // until it is tapped. Private to its writer; a kid's under 13 written by, and private to, the household's adults. For an
-// older kid the server answers 403 and the card is not shown.
+// older kid the server answers 403 and the card is not shown. The card says what reads a sentence: the household's own
+// AI (Ollama), plain matching, or Claude, only for an adult's own once they turned on "Sentences to Claude" (a kid's never).
 import { useCallback, useEffect, useId, useState } from 'react';
-import { ApiError, api, message, type Sentence, type SentenceProposal } from '../api';
+import { ApiError, api, message, type Sentence, type SentenceProposal, type Settings } from '../api';
 import { Icon, Notice } from '../ui';
 
 export function Sentences({ who, kid, name, onTaken }: { who: string; kid: boolean; name: string; onTaken: () => void }) {
@@ -14,6 +15,8 @@ export function Sentences({ who, kid, name, onTaken }: { who: string; kid: boole
   const [text, setText] = useState('');
   const [error, setError] = useState<string | null>(null);
   const [said, setSaid] = useState('');
+  const [settings, setSettings] = useState<Settings | null>(null);
+  useEffect(() => { api<Settings>('/settings').then(setSettings, () => setSettings(null)); }, []);
 
   const load = useCallback(() => api<{ sentences: Sentence[] }>(base).then((r) => setList(r.sentences), (e) => {
     if (e instanceof ApiError && e.status === 403) setShown(false); else setError(message(e));
@@ -42,14 +45,35 @@ export function Sentences({ who, kid, name, onTaken }: { who: string; kid: boole
     if (state === 'taken') onTaken();
   }, state === 'taken' ? (p.kind === 'theme' ? `${p.name} is a theme now.` : `${p.name} is in the backlog.`) : `${p.name} dismissed.`);
 
+  const ai = settings?.ai;
+  const aiOn = ai != null && ai.jobs?.suggest !== false;
+  const claude = aiOn && ai.provider === 'claude';
+  const toClaude = !kid && claude && settings?.person?.sentencesToClaude === true;
+  const ownAi = aiOn && ai.provider === 'ollama' && ai.ollamaConfigured === true;
+  const reader = toClaude ? 'Read by Claude, Anthropic’s service, which you turned on: it leaves this server, without your name.'
+    : claude ? (kid ? 'It never goes to Claude: Philobiblos matches it against themes here, on this server.' : 'Claude does not read it unless you turn that on below; Philobiblos matches it against themes here, on this server.')
+      : ownAi ? 'Read by the household’s own AI; it does not leave your network.' : 'No AI reads it: Philobiblos matches it against themes, on this server.';
+  const flip = () => run(async () => {
+    const on = !toClaude;
+    await api('/settings', { method: 'PATCH', body: { person: { sentencesToClaude: on } } });
+    setSettings((x) => (x ? { ...x, person: { ...x.person, sentencesToClaude: on } } : x));
+  }, toClaude ? 'Claude no longer reads your sentences.' : 'Claude reads your next sentences.');
+
   if (!shown) return null;
   return (
     <section className="card stack" aria-labelledby={`${id}-h`}>
       <div>
         <h2 className="card-title" id={`${id}-h`}>{kid ? `In your words, for ${name}` : 'In your own words'}</h2>
         <p className="footnote">{kid ? `What ${name} feels and might like to read about. Only the household’s adults see it.`
-          : 'What you feel and want to read about. Only you see it.'} Philobiblos proposes themes and books from it; nothing counts until you tap it.</p>
+          : 'What you feel and want to read about. Only you see it.'} {reader} Philobiblos proposes themes and books from it; nothing counts until you tap it.</p>
       </div>
+      {!kid && claude && (
+        <div className="field">
+          <label className="row-title" htmlFor={`${id}-c`}>
+            <input type="checkbox" role="switch" className="switch" id={`${id}-c`} checked={toClaude} onChange={() => void flip()} /> Let Claude read my sentences
+          </label>
+        </div>
+      )}
       <p className="sr-only" role="status">{said}</p>
       {error && <Notice kind="error">{error}</Notice>}
       <form className="stack" onSubmit={write} noValidate>

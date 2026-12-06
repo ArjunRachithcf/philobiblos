@@ -34,9 +34,9 @@ export const FIELDS = {
   kidsThemes: "Philobiblos's list of kids' themes",
   readBooks: "One adult's read books, up to 60 (titles, authors and ideas), one person per request, without their name",
   takeaways: 'With them, the takeaways of an adult who turned on "Takeaways to the AI" (nobody else\'s)',
-  sentences: "One person's free sentence about what they want to read, one sentence per request, without their name: an adult's own, or one the household's adults wrote for a kid under 13 (and whether it is a kid's)",
-  ownThemes: "With it, that person's own themes (the ones they picked or typed; nobody else's)",
-  starterThemes: "Philobiblos's starter themes (the adults' list, or a kid's age band's)",
+  sentences: "One adult's free sentence about what they want to read, one sentence per request, without their name, only of an adult who turned on \"Sentences to Claude\" (a kid's never)",
+  ownThemes: "With it, that adult's own themes (the ones they picked or typed; nobody else's)",
+  starterThemes: "With it, Philobiblos's list of starter themes for adults",
   readingMap: "One adult's reading map (the names of their ideas, how many books they read in each, which layers are empty), one person per request, without their name",
   backlogTitles: "With it, the titles in that adult's backlog, up to 300",
   ownedTitles: "The titles of the household's owned books, up to 200",
@@ -206,9 +206,10 @@ const readSentence: Spec<ReadSentenceIn, ReadSentenceOut> = {
     const seen = new Set<string>();
     const themes = (o.themes ?? []).flatMap((x) => {
       const name = line(x.name, 60);
-      if (!name || DEFAULT_IGNORABLE.test(name) || name.split(' ').length > 6 || seen.has(norm(name))) return [];
+      if (!name || DEFAULT_IGNORABLE.test(name) || seen.has(norm(name))) return [];
       const k = known.get(norm(name));
-      if (!k && i.audience === 'kids') return [];
+      // A new name is 1 to 4 plain words, as the prompt asks; a kid's is never new.
+      if (!k && (i.audience === 'kids' || name.split(' ').length > 4)) return [];
       seen.add(norm(name));
       return [{ name: k ?? name }];
     });

@@ -40,6 +40,7 @@ test('the setup link makes Alex the admin with a passkey, then the household is 
   await page.getByRole('button', { name: 'Add the theme' }).click();
   await expect(page.getByRole('button', { name: 'Remove Lighthouses of Quillmere' })).toBeVisible();
   // Free sentences (slice 7): without AI, plain matching proposes; nothing counts until tapped
+  await expect(page.getByText(/No AI reads it: Philobiblos matches it against themes/)).toBeVisible();
   await page.getByLabel('Sentence', { exact: true }).fill('Something calm about history and the sea');
   await page.getByRole('button', { name: 'Propose themes and books' }).click();
   await page.getByRole('button', { name: 'Take the theme History' }).click();

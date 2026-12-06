@@ -1,6 +1,6 @@
 // The household (ADR 0001): people, their roles and, for kids, birth years. Standalone keeps them here; under
 // HomersLab they arrive with each request from the proxy (identity.ts) and are kept in step.
-import { and, count, eq, inArray, isNull, ne, or } from 'drizzle-orm';
+import { and, count, eq, inArray, isNull, ne } from 'drizzle-orm';
 import { ulid } from 'ulid';
 import type { components } from '@philobiblos/contracts/openapi';
 import type { Db } from '../db/open';
@@ -149,18 +149,12 @@ export function becameKid(db: Db, id: string): void {
  * A kid who is an adult again: the themes they picked themselves before are theirs again. One the kid's adults picked
  * meanwhile under the same key gives way to theirs (the same theme: their own row is kept); the adults' other picks stay.
  * This may leave them over the 60-theme cap (their own and the adults' together): nothing is lost, and picking more is
- * refused until they are under it again. The sentences adults wrote for them go; their own from before are back.
+ * refused until they are under it again.
  */
 export function becameAdult(db: Db, id: string): void {
   const hidden = db.select({ key: t.theme.key }).from(t.theme).where(and(eq(t.theme.personId, id), eq(t.theme.hidden, 1))).all().map((r) => r.key);
   if (hidden.length) db.delete(t.theme).where(and(eq(t.theme.personId, id), eq(t.theme.hidden, 0), inArray(t.theme.key, hidden))).run();
   db.update(t.theme).set({ hidden: 0 }).where(and(eq(t.theme.personId, id), eq(t.theme.hidden, 1))).run();
-  // The sentences the household's adults wrote for them as a kid were the adults' (knowledge/sentences.ts): an adult now,
-  // nobody may read them, so they go, with what the AI answered for them. Their own, from before, are theirs again.
-  const adults = db.select({ id: t.sentence.id, runId: t.sentence.runId }).from(t.sentence).where(and(eq(t.sentence.personId, id), or(isNull(t.sentence.writtenBy), ne(t.sentence.writtenBy, id)))).all();
-  const runs = adults.map((r) => r.runId).filter((r): r is string => r !== null);
-  if (runs.length) db.update(t.aiRun).set({ outputJson: null }).where(inArray(t.aiRun.id, runs)).run();
-  if (adults.length) db.delete(t.sentence).where(inArray(t.sentence.id, adults.map((r) => r.id))).run();
 }
 
 /** An admin's open invites, gone when the admin is removed or stops being one. */
