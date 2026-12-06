@@ -52,15 +52,16 @@ export async function jobRoutes(app: FastifyInstance, cfg: Config, db: Db, deps:
     // The AI's jobs (ai/jobs.ts): each through its provider's own client, never this one.
     ...(deps.ai ? { ai_suggest: () => deps.ai!.suggest(), ai_tag: () => deps.ai!.tagBooks(), ai_explain: () => deps.ai!.explain() } : {}),
   };
+  // The clock the monthly run's deadline is set by; its steps measure that deadline by the same clock.
+  const now = deps.schedule?.now ?? (() => new Date());
   // The monthly refresh's steps for a month, each the same job an admin runs by hand (month/refresh.ts).
   const monthlyWork = (month: string, deadline: Date): MonthlyWork => ({
     mail: () => refreshMail(db, { ...cfg, connectors: deps.connectors }, deps.mail),
     ...(deps.shares ? { shares: () => deps.shares!.kick() } : {}),
-    prices: () => priceRuns({ ...deps.env, deadline }),
+    prices: () => priceRuns({ ...deps.env, now, deadline }),
     plan: async () => { const p = keepPlan(db, month); return { status: 'done', detail: `${p.kept ? 'kept' : 'kept already'}, ${p.lines} picks` }; },
     ...(deps.ai ? { ai_suggest: () => deps.ai!.suggest({ until: deadline }), ai_explain: () => deps.ai!.explain({ month, until: deadline }) } : {}),
   });
-  const now = deps.schedule?.now ?? (() => new Date());
   work.monthly = () => {
     const deadline = new Date(now().getTime() + SCHEDULE.deadlineMs);
     return monthlyRefresh(monthlyWork(dueAt(getCycle(db), now()).period, deadline), { deadline, now });
