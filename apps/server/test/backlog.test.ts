@@ -137,6 +137,14 @@ describe('adding by hand (POST /backlog)', () => {
     expect((await post('partner', '/api/backlog', { title: 'A Thing', for: 'alex' })).statusCode).toBe(403);
     expect((await post('alex', '/api/backlog', { title: 'A Thing', for: 'partner' })).statusCode).toBe(403);
   });
+  it('a title and author are kept trimmed and in NFC; an empty author is none; other scripts are fine', async () => {
+    const r = await post('partner', '/api/backlog', { title: '  Cafe\u0301 au Lait  ', author: '' });
+    expect(r.statusCode, r.body).toBe(201);
+    const row = db.select().from(t.book).where(eq(t.book.title, 'Caf\u00e9 au Lait')).get();
+    expect(row?.authorsJson).toBe('[]');
+    expect((await post('partner', '/api/backlog', { title: 'Война и мир', author: 'Пётр Иванов' })).statusCode).toBe(201);
+    expect((await post('partner', '/api/backlog', { title: 'سفر الليل', author: 'ليلى' })).statusCode).toBe(201);
+  });
   it.each([
     [409, 'already there', { title: 'Fins to Fingers', author: 'Hana Sato' }],
     [404, 'an unknown handle', { title: 'X', for: 'nobody' }],
@@ -144,6 +152,21 @@ describe('adding by hand (POST /backlog)', () => {
     [400, 'a bad ISBN', { title: 'X', isbn13: '12345' }],
     [400, 'an unknown field', { title: 'X', note: 'hi' }],
     [400, 'a title too long', { title: 'x'.repeat(301) }],
+    [400, 'an empty title', { title: '' }],
+    [400, 'a title of spaces', { title: '   ' }],
+    [400, 'a title too long as sent, though not once trimmed', { title: ` ${'x'.repeat(300)} ` }],
+    [400, 'a line break in the title', { title: 'A\nB' }],
+    [400, 'a line separator in the title', { title: 'A\u2028B' }],
+    [400, 'a right-to-left override in the title (philobiblos#83)', { title: 'Right\u202eleft' }],
+    [400, 'a bidi isolate in the title', { title: 'Left\u2066right' }],
+    [400, 'a zero-width space in the title', { title: 'Zero\u200bwidth' }],
+    [400, 'a soft hyphen in the title', { title: 'Soft\u00ADhyphen' }],
+    [400, 'a control character in the title', { title: 'Bell\u0007' }],
+    [400, 'a right-to-left override in the author', { title: 'X', author: 'Ada\u202eReed' }],
+    [400, 'a zero-width joiner in the author', { title: 'X', author: 'Ada\u200dReed' }],
+    [400, 'a line break in the author', { title: 'X', author: 'Ada\nReed' }],
+    [400, 'an author too long', { title: 'X', author: 'x'.repeat(201) }],
+    [400, 'a title that is not a string', { title: 42 }],
   ])('%i: %s', async (status, _n, body) => {
     expect((await post('partner', '/api/backlog', body)).statusCode).toBe(status);
   });

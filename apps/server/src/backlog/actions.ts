@@ -5,6 +5,7 @@ import { ulid } from 'ulid';
 import type { Db } from '../db/open';
 import * as t from '../db/schema';
 import { actsFor, getPerson, household } from '../household/people';
+import { plainName } from '../household/names';
 import { findOrAddBook } from '../books/add';
 import { candidateId, parseCandidateId } from './backlog';
 
@@ -29,13 +30,27 @@ const text = (v: unknown, name: string, max: number, required: boolean): string 
   return v.trim() || null;
 };
 
+/**
+ * A book's title or author: household-visible, so at most `max` as sent (the OpenAPI schema's maxLength) and one line with
+ * no control, bidi or default-ignorable characters (household/names.ts), as POST /people/{id}/read-books does.
+ */
+const bookLine = (v: unknown, name: string, max: number, required: boolean): string | null => {
+  if (v === undefined || v === null || (v === '' && !required)) {
+    if (required) throw new BacklogError(400, `${name} is required`);
+    return null;
+  }
+  const s = typeof v === 'string' && v.length <= max ? plainName(v, max) : null;
+  if (!s) throw new BacklogError(400, `${name}: 1 to ${max} characters on one line`);
+  return s;
+};
+
 /** POST /backlog: a book by hand, for yourself or a kid (`for`: a handle, `me` or nothing). */
 export function addToBacklog(db: Db, me: string, body: unknown, now = new Date()): string {
   if (!body || typeof body !== 'object' || Array.isArray(body)) throw new BacklogError(400, 'a JSON object is needed');
   const b = body as Record<string, unknown>;
   for (const k of Object.keys(b)) if (!['title', 'author', 'isbn13', 'for'].includes(k)) throw new BacklogError(400, `unknown field ${k}`);
-  const title = text(b.title, 'title', 300, true)!;
-  const author = text(b.author, 'author', 200, false);
+  const title = bookLine(b.title, 'title', 300, true)!;
+  const author = bookLine(b.author, 'author', 200, false);
   const isbn = text(b.isbn13, 'isbn13', 13, false);
   if (isbn && !ISBN13.test(isbn)) throw new BacklogError(400, 'isbn13: 13 digits starting 978 or 979');
   const forWho = text(b.for, 'for', 40, false);
