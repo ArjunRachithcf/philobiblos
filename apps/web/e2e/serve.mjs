@@ -18,6 +18,9 @@ const env = {
 };
 // The seeded Philobiblos's mailbox signs in with XOAUTH2 (an invented client on .invalid names, which never resolve):
 // its Settings card, the provider's return and the token endpoint's absence are tested; nothing reaches a provider.
+// The household's Philobiblos lets nothing leave (its imports match locally: philobiblos#34 slice 6); the seeded one
+// keeps the default.
+if (!seed) env.PHILOBIBLOS_EGRESS = 'off';
 if (seed) Object.assign(env, {
   PHILOBIBLOS_IMAP_HOST: 'imap.invalid', PHILOBIBLOS_IMAP_USER: 'shelf@example.org', PHILOBIBLOS_IMAP_AUTH: 'xoauth2',
   PHILOBIBLOS_IMAP_OAUTH_CLIENT_ID: 'e2e-client', PHILOBIBLOS_IMAP_OAUTH_AUTHORIZE_URL: 'https://auth.invalid/authorize',

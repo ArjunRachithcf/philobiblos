@@ -39,7 +39,7 @@ export const keys = (tx: Tx, ids?: string[]): BookKey[] =>
   (ids ? (ids.length ? tx.select().from(t.book).where(inArray(t.book.id, ids)).all() : []) : tx.select().from(t.book).all())
     .map((b) => ({ id: b.id, title: b.title, authors: JSON.parse(b.authorsJson) as string[], isbn13: b.isbn13 }));
 
-function authorIs(stored: string, given: string): boolean {
+export function authorIs(stored: string, given: string): boolean {
   const g = norm(given), s = norm(stored);
   if (!g) return false;
   if (s === g) return true;

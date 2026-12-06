@@ -8,6 +8,8 @@ import type { Db } from '../db/open';
 import * as t from '../db/schema';
 import { EgressError, type Egress } from '../net/egress';
 import { lookup } from '../books/openlibrary';
+import { openLibraryOn } from '../books/book-data';
+import { proposeForImports } from '../books/imports';
 import type { PriceSource } from '../books/prices';
 import { MediaUnavailable, runMediaJob } from '../media/client';
 
@@ -74,7 +76,11 @@ export function booksNeedingMeta(db: Db, again = false) {
   return db.select().from(t.book).where(known.length ? notInArray(t.book.id, known) : undefined).orderBy(t.book.createdAt, t.book.id).limit(PER_RUN.metadata).all();
 }
 
+/** Open Library turned off by an admin (books/book-data.ts): its jobs ask nothing (its hosts are off the allowlist too). */
+const OFF: Outcome = { status: 'blocked', detail: 'Open Library is turned off in Settings (Book data and what leaves)' };
+
 export async function refreshMetadata(db: Db, egress: Egress, env: JobEnv & { again?: boolean } = {}): Promise<Outcome> {
+  if (!openLibraryOn(db)) return OFF;
   const now = env.now ?? (() => new Date());
   const sleep = env.sleep ?? realSleep;
   const books = booksNeedingMeta(db, env.again);
@@ -93,7 +99,11 @@ export async function refreshMetadata(db: Db, egress: Egress, env: JobEnv & { ag
       ? { source: 'openlibrary', externalId: meta.externalId, description: meta.description, subjectsJson: JSON.stringify(meta.subjects), coverId: meta.coverId, status: 'found' as const, fetchedAt: now().toISOString() }
       : { source: 'openlibrary', externalId: null, description: null, subjectsJson: '[]', coverId: null, status: 'not_found' as const, fetchedAt: now().toISOString() };
     if (meta) found++; else missing++;
-    db.insert(t.bookMeta).values({ bookId: b.id, ...row }).onConflictDoUpdate({ target: t.bookMeta.bookId, set: row }).run();
+    db.transaction((tx) => {
+      tx.insert(t.bookMeta).values({ bookId: b.id, ...row }).onConflictDoUpdate({ target: t.bookMeta.bookId, set: row }).run();
+      // An adult's import that named the book proposes its ideas now (books/imports.ts), as proposals only.
+      proposeForImports(tx as unknown as Db, b.id, meta?.subjects ?? []);
+    });
   }
   return { status: errors && !found && !missing ? 'failed' : 'done', detail: `${books.length} looked up: ${found} found, ${missing} not found, ${errors} failed` };
 }
@@ -112,6 +122,7 @@ const COVER_ID = /^\d{1,12}$/;
  * and handed to the media worker; only the worker's fresh JPEG is kept, never the original. Without a worker, nothing.
  */
 export async function refreshCovers(db: Db, egress: Egress, o: { dataDir: string; workDir: string | null }, env: JobEnv & { media?: typeof runMediaJob } = {}): Promise<Outcome> {
+  if (!openLibraryOn(db)) return OFF;
   const sleep = env.sleep ?? realSleep;
   const media = env.media ?? runMediaJob;
   const books = booksNeedingCovers(db);

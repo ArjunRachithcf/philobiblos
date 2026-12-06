@@ -81,17 +81,19 @@ export const POST_MAX = 32 << 20;
 
 /**
  * What may be reached: the manifest's egress list (contracts/homerslab-app.yaml), the price hosts of the bookshop
- * connectors an admin enabled (connectors/enabled.ts: no shop's host is here otherwise), Ollama if configured, Claude
- * on opt-in.
+ * connectors an admin enabled (connectors/enabled.ts: no shop's host is here otherwise), Open Library unless an admin
+ * turned it off (`openLibrary` false: books/book-data.ts), Ollama if configured, Claude on opt-in.
  */
-export function egressRules(o: { ollamaUrl?: string | null; claude?: boolean; shopHosts?: string[] }): Rule[] {
+export function egressRules(o: { ollamaUrl?: string | null; claude?: boolean; shopHosts?: string[]; openLibrary?: boolean }): Rule[] {
   const rules: Rule[] = [
     // Exact names only (a connector's host is checked as one by contracts/connector.schema.json); https, public addresses.
     ...[...new Set(o.shopHosts ?? [])].map((host) => ({ host })),
-    { host: 'openlibrary.org' },
-    // Cover images are kept by the Internet Archive: covers.openlibrary.org redirects to archive.org, which redirects
-    // to the data node holding the file (ia<number>.us.archive.org). Those two, nothing else under archive.org.
-    { host: 'covers.openlibrary.org', redirectTo: ['archive.org', ARCHIVE_NODE], crossHost: 2 },
+    ...(o.openLibrary === false ? [] : [
+      { host: 'openlibrary.org' },
+      // Cover images are kept by the Internet Archive: covers.openlibrary.org redirects to archive.org, which redirects
+      // to the data node holding the file (ia<number>.us.archive.org). Those two, nothing else under archive.org.
+      { host: 'covers.openlibrary.org', redirectTo: ['archive.org', ARCHIVE_NODE], crossHost: 2 },
+    ]),
   ];
   if (o.ollamaUrl) {
     const u = new URL(o.ollamaUrl);

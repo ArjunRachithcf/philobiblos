@@ -87,9 +87,10 @@ export function listProposals(db: Db, viewer: string) {
   return {
     links: links.map((l) => ({ from: books.get(l.fromBook)!, to: books.get(l.toBook)!, reason: l.reason, confidence: l.confidence, fromAi: l.aiRunId !== null || l.privateTo !== null, onlyYou: l.privateTo === viewer }))
       .sort((a, b) => b.confidence - a.confidence),
-    ideas: ideas.map(({ row, name, intoName }) => ({ book: books.get(row.bookId)!, idea: { id: row.ideaId, name: intoName ?? name }, layer: row.layer, confidence: row.confidence, fromAi: row.aiRunId !== null || row.privateTo !== null, onlyYou: row.privateTo === viewer }))
+    // An import's proposals (philobiblos#34 slice 6) are its importer's, from the book data: not the AI's.
+    ideas: ideas.map(({ row, name, intoName }) => ({ book: books.get(row.bookId)!, idea: { id: row.ideaId, name: intoName ?? name }, layer: row.layer, confidence: row.confidence, fromAi: row.aiRunId !== null || (row.privateTo !== null && row.importId === null), onlyYou: row.privateTo === viewer, ...(row.importId !== null ? { fromImport: true } : {}) }))
       .sort((a, b) => b.confidence - a.confidence),
-    newIdeas: fresh.map((r) => ({ id: r.id, book: books.get(r.bookId)!, name: r.name, layer: r.layer, confidence: r.confidence, fromAi: true, onlyYou: r.privateTo === viewer }))
+    newIdeas: fresh.map((r) => ({ id: r.id, book: books.get(r.bookId)!, name: r.name, layer: r.layer, confidence: r.confidence, fromAi: r.importId === null, onlyYou: r.privateTo === viewer, ...(r.importId !== null ? { fromImport: true } : {}) }))
       .sort((a, b) => b.confidence - a.confidence),
   };
 }

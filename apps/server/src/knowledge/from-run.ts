@@ -1,7 +1,9 @@
 // The one way an AI run's proposals enter the knowledge layer (philobiblos#3): `private_to` is never the writer's choice,
 // it is derived from the run (ai_run.takeaways_of), so a proposal written from someone's takeaways is private to them
-// whichever job wrote it. Nothing else in src/ inserts a book_link, a book_idea, an idea_proposal or an idea (the
-// architecture test in test/knowledge.test.ts); the seed writes only decided rows, without a run.
+// whichever job wrote it. An import's proposals from its books' data (philobiblos#34 slice 6, proposeFromImport) come
+// in here too, private to its importer and marked as the import's, so they never count until someone confirms them.
+// Nothing else in src/ inserts a book_link, a book_idea, an idea_proposal or an idea (the architecture test in
+// test/knowledge.test.ts); the seed writes only decided rows, without a run.
 //
 // A name the AI made up is only a proposal (idea_proposal): it becomes an idea, and joins the household's vocabulary
 // that later prompts carry, only when a person confirms it (confirmIdeaProposal).
@@ -48,6 +50,20 @@ export function proposeNewIdeas(db: Db, aiRunId: string, rows: readonly Proposed
   return db.insert(t.ideaProposal).values(rows.map((r) => ({ id: ulid(), ...r, state: 'proposed' as const, aiRunId, privateTo }))).onConflictDoNothing().run().changes;
 }
 
+/**
+ * An import's proposals for one of its books (books/imports.ts): ideas of the household's vocabulary its book data
+ * names, and new names by name only, all proposed, private to the importer (who alone sees and decides them) and marked
+ * with the import (knowledge/tags.ts: never counted until confirmed, whatever the confidence). An existing row (decided
+ * or not, anyone's) is left alone. Returns how many were added.
+ */
+export function proposeFromImport(db: Db, imp: { id: string; importedBy: string }, bookId: string, known: readonly { ideaId: string; layer: ProposedBookIdea['layer']; confidence: number }[], fresh: readonly { name: string; layer: ProposedBookIdea['layer']; confidence: number }[]): number {
+  const mark = { state: 'proposed' as const, importId: imp.id, privateTo: imp.importedBy };
+  const rows = known.filter((r) => !db.select({ x: t.bookIdea.bookId }).from(t.bookIdea).where(and(eq(t.bookIdea.bookId, bookId), eq(t.bookIdea.ideaId, r.ideaId))).get());
+  let n = rows.length ? db.insert(t.bookIdea).values(rows.map((r) => ({ bookId, ...r, ...mark }))).onConflictDoNothing().run().changes : 0;
+  if (fresh.length) n += db.insert(t.ideaProposal).values(fresh.map((r) => ({ id: ulid(), bookId, ...r, ...mark }))).onConflictDoNothing().run().changes;
+  return n;
+}
+
 const norm = (s: string) => s.normalize('NFKC').toLowerCase().replace(/\s+/g, ' ').trim();
 
 /** The idea of that name as it reads now (merges followed), or null: never a new one. */
@@ -68,7 +84,7 @@ export function confirmIdeaProposal(db: Db, p: typeof t.ideaProposal.$inferSelec
     const row = tx.select().from(t.bookIdea).where(and(eq(t.bookIdea.bookId, p.bookId), eq(t.bookIdea.ideaId, ideaId))).get();
     // A row of that idea private to someone else stays theirs to decide.
     if (row && row.privateTo !== null && row.privateTo !== by) { /* left alone */ } else if (row) tx.update(t.bookIdea).set({ state: 'confirmed', layer, reviewedBy: by, reviewedAt: at }).where(and(eq(t.bookIdea.bookId, p.bookId), eq(t.bookIdea.ideaId, ideaId))).run();
-    else tx.insert(t.bookIdea).values({ bookId: p.bookId, ideaId, layer, confidence: p.confidence, state: 'confirmed', reviewedBy: by, reviewedAt: at, privateTo: p.privateTo }).run();
+    else tx.insert(t.bookIdea).values({ bookId: p.bookId, ideaId, layer, confidence: p.confidence, state: 'confirmed', reviewedBy: by, reviewedAt: at, privateTo: p.privateTo, importId: p.importId }).run();
     tx.update(t.ideaProposal).set({ state: 'confirmed', layer, ideaId, reviewedBy: by, reviewedAt: at }).where(eq(t.ideaProposal.id, p.id)).run();
     return ideaId;
   });

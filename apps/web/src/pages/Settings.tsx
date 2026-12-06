@@ -1,9 +1,10 @@
 // Settings (spec §4): the household's monthly budget (one shared budget for the month's order; admins set it, everyone
 // sees it; no rollover), its currency and unknown price (philobiblos#27: none is built in) and where orders go (the bookshop's address and the delivery address, sealed on the server; the
-// delivery address is never shown back), the bookshops (Bookshops.tsx), the mailbox (Mailbox.tsx: its XOAUTH2 connection), when the monthly refresh runs, notifications (Notifications.tsx), the AI (AiSettings.tsx) and phone share tokens (ShareTokens.tsx). The rest
+// delivery address is never shown back), the bookshops (Bookshops.tsx), the mailbox (Mailbox.tsx: its XOAUTH2 connection), when the monthly refresh runs, notifications (Notifications.tsx), the AI (AiSettings.tsx), book data and what leaves for it (BookData.tsx) and phone share tokens (ShareTokens.tsx). The rest
 // arrives with its parts.
 import { useEffect, useId, useMemo, useState } from 'react';
 import { api, message, type Me, type Settings as S } from '../api';
+import { BookData } from './BookData';
 import { Notice, PageHead } from '../ui';
 import { ShareTokens } from './ShareTokens';
 import { AiSettings } from './AiSettings';
@@ -89,6 +90,7 @@ export function Settings({ me, reload, go }: { me: Me; reload: () => Promise<voi
         <MonthlyRefresh admin={admin} />
         <Notifications admin={admin} />
         <AiSettings admin={admin} />
+        <BookData admin={admin} />
         <ShareTokens />
         <FirstVisitAgain me={me} go={go} />
       </div>
