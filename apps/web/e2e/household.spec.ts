@@ -39,6 +39,12 @@ test('the setup link makes Alex the admin with a passkey, then the household is 
   await page.getByLabel('Theme', { exact: true }).fill('Lighthouses of Quillmere');
   await page.getByRole('button', { name: 'Add the theme' }).click();
   await expect(page.getByRole('button', { name: 'Remove Lighthouses of Quillmere' })).toBeVisible();
+  // Free sentences (slice 7): without AI, plain matching proposes; nothing counts until tapped
+  await page.getByLabel('Sentence', { exact: true }).fill('Something calm about history and the sea');
+  await page.getByRole('button', { name: 'Propose themes and books' }).click();
+  await page.getByRole('button', { name: 'Take the theme History' }).click();
+  await expect(page.getByRole('list', { name: 'Proposals' })).toContainText('History · taken');
+  await expectAccessible(page, 'first visit, a sentence');
   await page.getByRole('button', { name: 'Next: books you have read' }).click();
   await page.getByLabel('Title').fill('A Lantern for the Harbour');
   await page.getByLabel('Author').fill('Ines Varga');
@@ -125,6 +131,7 @@ test('the setup link makes Alex the admin with a passkey, then the household is 
   await friendship.click();
   await expect(friendship).toHaveAttribute('aria-pressed', 'true');
   await expect(page.getByRole('group', { name: 'Themes for Kid 1' }).getByRole('button')).toHaveCount(14);
+  await expect(page.getByRole('heading', { name: 'In your words, for Kid 1' })).toBeVisible();
   await expectAccessible(page, 'first visit for a kid');
   await page.getByRole('button', { name: 'Close' }).click();
   await expect(page.getByRole('heading', { name: 'Settings' })).toBeVisible();

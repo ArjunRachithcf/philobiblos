@@ -44,6 +44,12 @@ beforeAll(async () => {
   // Two people who wait for approval (ADR 0011): one to approve, one to decline.
   db0.insert(t.person).values([1, 2].map((n) => ({ id: `p_wait${n}`, name: `Waiting ${n}`, role: 'adult' as const, state: 'waiting' as const, arrivedAt: new Date().toISOString() }))).run();
   // A home network and a join link of Alex's (ADR 0011), for the join links' routes.
+  // Two sentences of Alex's (slice 7), one to remove and one with a proposal to decide.
+  db0.insert(t.sentence).values([
+    { id: 'se_contract', personId: 'p_alex', writtenBy: 'p_alex', text: 'Something about lighthouses', createdAt: new Date().toISOString(), proposedAt: new Date().toISOString(), proposedBy: 'match' },
+    { id: 'se_contract2', personId: 'p_alex', writtenBy: 'p_alex', text: 'Something about history', createdAt: new Date().toISOString(), proposedAt: new Date().toISOString(), proposedBy: 'match' },
+  ]).run();
+  db0.insert(t.sentenceProposal).values({ id: 'sp_contract', sentenceId: 'se_contract2', kind: 'theme', name: 'History' }).run();
   db0.insert(t.homeNetwork).values({ cidr: '192.0.2.0/24', addedBy: 'p_alex', addedAt: new Date().toISOString() }).run();
   db0.insert(t.joinLink).values({ id: 'jl_contract', tokenHash: 'contract', createdBy: 'p_alex', createdAt: new Date().toISOString(), expiresAt: new Date(Date.now() + 86_400_000).toISOString() }).run();
   // A theme of Alex's (ADR 0011, slice 5), for DELETE /people/{personId}/themes/{themeId}.

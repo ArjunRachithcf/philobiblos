@@ -7,8 +7,8 @@
 // - `clean` runs after the answer validated against the contract schema: the answer is data from a model that may have
 //   read hostile text, so every id must be one the input named, every text is one line of plain characters within its
 //   bound, and what Philobiblos decides (a new idea, a wildcard, the count) is Philobiblos's, never the model's word.
-import type { CheckRedundantOut, ExplainPickOut, ExtractTitlesOut, ProposeLinksOut, SuggestNextOut, TagBookOut } from '@philobiblos/contracts';
-import type { CheckRedundantIn, ExplainPickIn, ExtractTitlesIn, JobIO, JobName, ProposeLinksIn, SuggestNextIn, TagBookIn } from './provider';
+import type { CheckRedundantOut, ExplainPickOut, ExtractTitlesOut, ProposeLinksOut, ReadSentenceOut, SuggestNextOut, TagBookOut } from '@philobiblos/contracts';
+import type { CheckRedundantIn, ExplainPickIn, ExtractTitlesIn, JobIO, JobName, ProposeLinksIn, ReadSentenceIn, SuggestNextIn, TagBookIn } from './provider';
 import { EXPLAIN_MAX } from './provider';
 
 /** One line of plain text: NFKC, no control or format characters, white space collapsed, trimmed, at most `max`. */
@@ -34,6 +34,9 @@ export const FIELDS = {
   kidsThemes: "Philobiblos's list of kids' themes",
   readBooks: "One adult's read books, up to 60 (titles, authors and ideas), one person per request, without their name",
   takeaways: 'With them, the takeaways of an adult who turned on "Takeaways to the AI" (nobody else\'s)',
+  sentences: "One person's free sentence about what they want to read, one sentence per request, without their name: an adult's own, or one the household's adults wrote for a kid under 13 (and whether it is a kid's)",
+  ownThemes: "With it, that person's own themes (the ones they picked or typed; nobody else's)",
+  starterThemes: "Philobiblos's starter themes (the adults' list, or a kid's age band's)",
   readingMap: "One adult's reading map (the names of their ideas, how many books they read in each, which layers are empty), one person per request, without their name",
   backlogTitles: "With it, the titles in that adult's backlog, up to 300",
   ownedTitles: "The titles of the household's owned books, up to 200",
@@ -46,7 +49,7 @@ export const FIELDS = {
 export type Field = keyof typeof FIELDS;
 
 /** How much of a list a job sends at most. */
-export const SEND = { readBooks: 60, owned: 200, backlog: 300, ideas: 60, vocabulary: 200, blurb: 2000, caption: 5000, takeaway: 300, images: 30 } as const;
+export const SEND = { readBooks: 60, owned: 200, backlog: 300, ideas: 60, vocabulary: 200, blurb: 2000, caption: 5000, takeaway: 300, images: 30, sentence: 500, ownThemes: 60, starters: 60 } as const;
 
 type Clean<O> = { ok: true; out: O } | { ok: false; error: string };
 interface Spec<I, O> {
@@ -180,6 +183,47 @@ const checkRedundant: Spec<CheckRedundantIn, CheckRedundantOut> = {
   },
 };
 
+const DEFAULT_IGNORABLE = /\p{Default_Ignorable_Code_Point}/u;
+
+const readSentence: Spec<ReadSentenceIn, ReadSentenceOut> = {
+  prompt: 'read_sentence', version: 1, maxTokens: 2048,
+  sends: { audience: 'sentences', starters: 'starterThemes', sentence: 'sentences', ownThemes: 'ownThemes', ideaVocabulary: 'ideaNames' },
+  split: (i) => ({
+    // Whose it is never goes: the sentence alone, and whether it is a kid's. Philobiblos's own starter list is the input;
+    // the sentence, the person's own themes and the household's idea names (a model may have proposed one) are untrusted.
+    data: { audience: i.audience, starters: i.starters.slice(0, SEND.starters) },
+    untrusted: [
+      ['sentence', line(i.sentence, SEND.sentence)],
+      ['ownThemes', i.ownThemes.slice(0, SEND.ownThemes).map((n) => line(n, 60))],
+      ...(i.audience === 'adult' ? [['ideaVocabulary', i.ideaVocabulary.slice(0, SEND.vocabulary).map((n) => line(n, 60))] as [string, unknown]] : []),
+    ],
+  }),
+  clean(o, i) {
+    // A kid's themes come from Philobiblos's list for them or their own; an adult's may be new (a proposal a person taps).
+    const lists = [...i.starters.slice(0, SEND.starters), ...i.ownThemes.slice(0, SEND.ownThemes), ...(i.audience === 'adult' ? i.ideaVocabulary.slice(0, SEND.vocabulary) : [])];
+    const known = new Map<string, string>();
+    for (const n of lists) { const l = line(n, 60); if (l && !known.has(norm(l))) known.set(norm(l), l); }
+    const seen = new Set<string>();
+    const themes = (o.themes ?? []).flatMap((x) => {
+      const name = line(x.name, 60);
+      if (!name || DEFAULT_IGNORABLE.test(name) || name.split(' ').length > 6 || seen.has(norm(name))) return [];
+      const k = known.get(norm(name));
+      if (!k && i.audience === 'kids') return [];
+      seen.add(norm(name));
+      return [{ name: k ?? name }];
+    });
+    const titles = new Set<string>();
+    const books = (o.titles ?? []).flatMap((b) => {
+      const title = line(b.title, 300);
+      if (!title || DEFAULT_IGNORABLE.test(title) || titles.has(norm(title))) return [];
+      titles.add(norm(title));
+      const author = line(b.author, 200), why = line(b.why, 120);
+      return [{ title, ...(author && !DEFAULT_IGNORABLE.test(author) ? { author } : {}), ...(why && !DEFAULT_IGNORABLE.test(why) ? { why } : {}) }];
+    });
+    return { ok: true, out: { themes: themes.slice(0, 5), titles: books.slice(0, 5) } };
+  },
+};
+
 /** Every key path of a value (`a.b`: key b of a's objects, or of its array's items), the root's own name first; null values included. */
 export function keyPaths(root: string, v: unknown, out = new Set<string>()): Set<string> {
   if (root) out.add(root);
@@ -202,4 +246,4 @@ export function holdsTakeaways<J extends JobName>(job: J, input: JobIO[J][0]): b
   return (input as ProposeLinksIn).readBooks.slice(0, SEND.readBooks).some((b) => Boolean(line(b.takeaway, SEND.takeaway)));
 }
 
-export const JOBS: { [J in JobName]: Spec<JobIO[J][0], JobIO[J][1]> } = { extractTitles, tagBook, proposeLinks, suggestNext, explainPick, checkRedundant };
+export const JOBS: { [J in JobName]: Spec<JobIO[J][0], JobIO[J][1]> } = { extractTitles, tagBook, proposeLinks, suggestNext, explainPick, checkRedundant, readSentence };

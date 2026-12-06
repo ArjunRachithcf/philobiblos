@@ -2,7 +2,8 @@
 //
 // - The prompt comes from packages/ai (its versioned file, the input minimised by the job's `split`, outside text in
 //   `<untrusted>` blocks). Takeaways can be in it only when the caller says whose (`takeawaysOf`): the run then carries
-//   it, and what it proposes is private to that person (knowledge/from-run.ts).
+//   it, and what it proposes is private to that person (knowledge/from-run.ts). A free sentence's run must say whose
+//   (`personId`), so its stored answer is reused for that person only.
 // - Bounded: the prompt's size, the images (count, bytes, JPEG only), the answer's size, a deadline per call, and the
 //   caller's budget of calls and tokens for its whole job run, and with Claude the household's daily allowance across
 //   every run (ai/spend.ts): a call that could go past it is not made.
@@ -115,6 +116,8 @@ export async function runAi<J extends JobName>(db: Db, model: Model, job: J, inp
   const now = ctx.now ?? (() => new Date());
   const takeaways = holdsTakeaways(job, input as never);
   if (takeaways !== Boolean(ctx.takeawaysOf)) throw new AiError('takeaways', takeaways ? 'takeaways would be sent without saying whose' : 'takeawaysOf named for an input without takeaways');
+  // A free sentence is its person's alone (knowledge/sentences.ts): its run must say whose, so its answer is theirs only.
+  if (job === 'readSentence' && !ctx.personId) throw new AiError('failed', 'a sentence would be sent without saying whose');
   const address = ctx.address ?? [];
   // Images only to a model that reads them; never anything but a JPEG Philobiblos re-encoded.
   const images = model.supportsVision ? (ctx.images ?? []) : [];

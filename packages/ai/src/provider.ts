@@ -5,7 +5,7 @@
 // turns a Model into an AiProvider: it builds the prompt (src/prompt.ts), keeps the cache and the log (ai_run),
 // validates and retries. A Model never opens a connection itself: it is handed a Transport, the server's egress client.
 import type {
-  BookRef, BrainSummary, CheckRedundantOut, ExplainPickOut, ExtractTitlesOut, IdeaTag, Image, Move, ProposeLinksOut, SuggestNextOut, TagBookOut,
+  BookRef, BrainSummary, CheckRedundantOut, ExplainPickOut, ExtractTitlesOut, IdeaTag, Image, Move, ProposeLinksOut, ReadSentenceOut, SuggestNextOut, TagBookOut,
 } from '@philobiblos/contracts';
 
 export type ProviderId = 'claude' | 'ollama' | 'fake';
@@ -19,6 +19,11 @@ export interface ProposeLinksIn {
 export interface SuggestNextIn { brain: BrainSummary; backlogTitles: string[]; owned: string[]; wildcards: boolean; max: number }
 export interface ExplainPickIn { pick: BookRef; move: Move; buildsOn: string[]; idea: string }
 export interface CheckRedundantIn { candidate: BookRef; owned: BookRef[] }
+/**
+ * One person's free sentence (philobiblos#34 slice 7), with what its themes may be named after: Philobiblos's starter
+ * themes for them (an adult's list, or a kid's age band's), their own themes, and for an adult the household's ideas.
+ */
+export interface ReadSentenceIn { sentence: string; audience: 'adult' | 'kids'; starters: string[]; ownThemes: string[]; ideaVocabulary: string[] }
 
 export interface JobIO {
   extractTitles: [ExtractTitlesIn, ExtractTitlesOut];
@@ -27,9 +32,10 @@ export interface JobIO {
   suggestNext: [SuggestNextIn, SuggestNextOut];
   explainPick: [ExplainPickIn, ExplainPickOut];
   checkRedundant: [CheckRedundantIn, CheckRedundantOut];
+  readSentence: [ReadSentenceIn, ReadSentenceOut];
 }
 export type JobName = keyof JobIO;
-export const JOB_NAMES: JobName[] = ['extractTitles', 'tagBook', 'proposeLinks', 'suggestNext', 'explainPick', 'checkRedundant'];
+export const JOB_NAMES: JobName[] = ['extractTitles', 'tagBook', 'proposeLinks', 'suggestNext', 'explainPick', 'checkRedundant', 'readSentence'];
 
 export interface AiProvider {
   id: ProviderId;
@@ -42,6 +48,7 @@ export interface AiProvider {
   /** ≤ 140 characters. */
   explainPick(i: ExplainPickIn): Promise<{ why: string }>;
   checkRedundant(i: CheckRedundantIn): Promise<{ repeats?: string; reason?: string }>;
+  readSentence(i: ReadSentenceIn): Promise<ReadSentenceOut>;
 }
 
 export const EXPLAIN_MAX = 140;

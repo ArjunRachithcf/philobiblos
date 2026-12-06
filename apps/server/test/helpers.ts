@@ -87,6 +87,7 @@ const PARAMS: Record<string, Record<string, string>> = {
   getShare: { id: SHARE_ID }, removePushSubscription: { id: 'ps_alex' }, decideFound: { itemId: mailItemId('<inv-1@bookshop.example>'), index: '0' }, dismissInboxItem: { itemId: UNVERIFIED_ID }, answerTypedInvoice: { itemId: mailItemId('<held@bookshop.example>') }, undoOrderEntry: { id: 'e_undo' },
   getLibrary: { personId: 'p_alex' }, setReading: { personId: 'p_alex', bookId: 'b_tide' },
   getFirstVisit: { personId: 'p_alex' }, setFirstVisit: { personId: 'p_alex' }, pickTheme: { personId: 'p_alex' }, removeTheme: { personId: 'p_alex', themeId: 'th_contract' }, addReadBook: { personId: 'p_alex' },
+  listSentences: { personId: 'p_alex' }, writeSentence: { personId: 'p_alex' }, removeSentence: { personId: 'p_alex', sentenceId: 'se_contract' }, decideSentenceProposal: { personId: 'p_alex', sentenceId: 'se_contract2', proposalId: 'sp_contract' },
   setConnector: { connectorId: 'quillmere' },
   approvePerson: { personId: 'p_wait1' }, declinePerson: { personId: 'p_wait2' }, revokeJoinLink: { id: 'jl_contract' },
   editPerson: { personId: 'p_sam' }, removePerson: { personId: 'p_del' }, invitePerson: { personId: 'p_sam' }, removePasskey: { id: 'pk2' },
@@ -104,6 +105,7 @@ export const nowherePush: Egress = {
 /** Request bodies that name something real in household() where a sample would be refused. */
 const BODIES: Record<string, unknown> = {
   bulkBacklog: { ids: ['p_alex.b_tide'], action: 'reopen' },
+  writeSentence: { text: 'Something calm about the sea' }, decideSentenceProposal: { state: 'dismissed' },
   markOwned: { owned: true },
   reviewLink: { state: 'confirmed' }, reviewBookIdea: { state: 'confirmed' }, reviewIdeaProposal: { state: 'confirmed' }, editIdea: { name: 'Markets and value' },
   addToBacklog: { title: 'Gardens of the Commons', author: 'Tomas Ehrlich' },

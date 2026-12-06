@@ -25,6 +25,8 @@ export type Connector = components['schemas']['Connector'];
 export type MailSettings = components['schemas']['MailSettings'];
 export type FirstVisit = components['schemas']['FirstVisit'];
 export type Theme = components['schemas']['Theme'];
+export type Sentence = components['schemas']['Sentence'];
+export type SentenceProposal = components['schemas']['SentenceProposal'];
 export type BookRef = components['schemas']['BookRef'];
 
 export class ApiError extends Error {

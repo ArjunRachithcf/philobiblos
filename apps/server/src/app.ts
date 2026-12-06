@@ -13,6 +13,8 @@ import { authRoutes } from './routes/auth';
 import { monthRoutes } from './routes/month';
 import { backlogRoutes } from './routes/backlog';
 import { themeRoutes } from './routes/themes';
+import { sentenceRoutes } from './routes/sentences';
+import { SentenceAi } from './ai/sentences';
 import { knowledgeRoutes } from './routes/knowledge';
 import { libraryRoutes } from './routes/library';
 import { peopleRoutes } from './routes/people';
@@ -114,6 +116,9 @@ export async function buildApp(cfg: Config, db: Db, opts: AppOptions = {}): Prom
   // Shares' files through the media worker; anything left from before a restart is picked up at once.
   // The AI reads a share once the media worker is done with it (ai/jobs.ts), each provider through its own client.
   const ai = new AiJobs(db, cfg, opts.ai);
+  // Free sentences the AI reads (ai/sentences.ts): any still waiting from before a restart are read once ready.
+  const sentenceAi = new SentenceAi(db, cfg, opts.ai);
+  app.addHook('onReady', async () => { void sentenceAi.kick(); });
   const shares = new ShareProcessor(db, { dataDir: cfg.dataDir, workDir: cfg.workDir, media: opts.media, retryMs: opts.shareRetryMs, after: () => { void ai.kickShares(); } });
   app.addHook('onClose', async () => shares.close());
   // Waiting requests lapse after 7 days (household/waiting-rows.ts): each read of the waiting people lapses old ones,
@@ -140,6 +145,7 @@ export async function buildApp(cfg: Config, db: Db, opts: AppOptions = {}): Prom
     await connectorRoutes(api, cfg, db, connectors);
     await mailRoutes(api, mailOAuth);
     await knowledgeRoutes(api, cfg, db);
+    await sentenceRoutes(api, cfg, db, sentenceAi);
     await themeRoutes(api, cfg, db);
     await stubRoutes(api, cfg);
     await inboxRoutes(api, cfg, db, shares);

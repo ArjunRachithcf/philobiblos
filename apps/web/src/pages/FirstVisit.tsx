@@ -3,6 +3,7 @@
 // kid too (`forId`): the kids' themes of their age band. A person's themes are theirs alone (a kid's, the household's
 // adults'): the server never shows them to anyone else.
 import { useCallback, useEffect, useId, useState } from 'react';
+import { Sentences } from './Sentences';
 import { api, message, type BookRef, type FirstVisit as FV, type Me } from '../api';
 import { Icon, Notice, PageHead } from '../ui';
 
@@ -105,6 +106,7 @@ export function FirstVisit({ me, forId, go, reload }: { me: Me; forId: string | 
               </ul>
             )}
           </section>
+          <Sentences who={who} kid={kid} name={name} onTaken={() => void load()} />
           <div className="btn-row"><button type="button" className="btn btn-primary" onClick={() => setStep('books')}>Next: books {kid ? 'they have' : 'you have'} read</button></div>
         </div>
       ) : (
