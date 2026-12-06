@@ -291,6 +291,15 @@ describe('matching lines to books', () => {
     expect(matchBook(books, { ean: null, title: 'Twin Title', author: 'Reed' })).toBeNull();
     expect(matchBook(books, { ean: null, title: 'Twin Title', author: 'Ada Reed' })).toBe('c');
   });
+  it('titles and names in another script: matched by their own letters, never all as one (philobiblos#86 review 2)', () => {
+    const cyr = [
+      { id: 'e', title: 'Война и мир', authors: ['Лев Толстой'], isbn13: null },
+      { id: 'f', title: 'Анна Каренина', authors: ['Лев Толстой'], isbn13: null },
+    ];
+    expect(matchBook(cyr, { ean: null, title: 'ВОЙНА И МИР', author: 'Толстой' })).toBe('e');
+    expect(matchBook(cyr, { ean: null, title: 'Анна Каренина', author: 'Толстой, Лев' })).toBe('f');
+    expect(matchBook(cyr, { ean: null, title: 'Идиот', author: 'Толстой' })).toBeNull();
+  });
   it('the month a reply names, as Compose writes it', () => {
     expect(monthOfSubject('AW: Re: Book order, November 2026')).toBe('2026-11');
     expect(monthOfSubject('Book order November 2026')).toBeNull();

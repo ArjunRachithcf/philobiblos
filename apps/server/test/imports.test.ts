@@ -4,7 +4,7 @@
 // status; Open Library is asked through the egress client with ISBNs and titles only, and not at all once an admin
 // turns it off. The column names are the real exports'; every row, title, author and ISBN is invented.
 import { afterEach, describe, expect, it } from 'vitest';
-import { and, eq } from 'drizzle-orm';
+import { and, eq, sql } from 'drizzle-orm';
 import { buildApp, type BuiltApp } from '../src/app';
 import { loadConfig } from '../src/config';
 import type { Db } from '../src/db/open';
@@ -17,7 +17,7 @@ import { identify } from '../src/books/openlibrary';
 import { usefulSubjects } from '../src/books/imports';
 import { checkDigit13 } from '../src/books/isbn';
 import { refreshCovers, refreshMetadata } from '../src/jobs/books';
-import { bookKey, sameAuthor, titleKey } from '../src/books/keys';
+import { bookKey, sameAuthor, textKey, titleKey } from '../src/books/keys';
 import { EgressError, egressRules, type Egress, type Want } from '../src/net/egress';
 import { csvCell } from '../src/orders/list';
 import { ORIGIN, TEST_SEALING_KEY, fakeWebAuthn, household, nowherePush, sessionCookie } from './helpers';
@@ -637,6 +637,52 @@ describe('titles and names in every script (philobiblos#86 review)', () => {
     expect((await a.call(a.as('p_sam'), 'POST', '/people/p_sam/read-books', { title: 'Преступление и наказание' })).json().book.id).toBe('b_old');
   });
 
+  it('a title with no letter or digit is its own text: "🔥" is never "🌊" (philobiblos#86 review 2)', async () => {
+    expect(titleKey('🔥')).not.toBe(titleKey('🌊'));
+    expect(titleKey(' 🔥  ')).toBe(titleKey('🔥'));
+    expect(titleKey('!!!')).not.toBe(titleKey('???'));
+    expect(titleKey('🔥')).not.toBe(titleKey(''));
+    const a = await app({ env: { PHILOBIBLOS_EGRESS: 'off' } });
+    await a.call(a.as('p_alex'), 'POST', '/people/p_alex/imports', { csv: 'title,author\n🔥,Ines Varga\n' });
+    const fire = bookNamed(a.db, '🔥')!;
+    expect((await a.call(a.as('p_sam'), 'POST', '/people/p_sam/imports', { pasted: '🌊' })).json()).toMatchObject({ books: 0, unmatched: 1 });
+    expect(reading(a.db, 'p_sam', fire.id)).toBeUndefined();
+    const one = (await a.call(a.as('p_sam'), 'POST', '/people/p_sam/read-books', { title: '🌋' })).json();
+    const two = (await a.call(a.as('p_sam'), 'POST', '/people/p_sam/read-books', { title: '🌊' })).json();
+    expect(one.book.id).not.toBe(two.book.id);
+    expect((await a.call(a.as('p_sam'), 'POST', '/people/p_sam/read-books', { title: '🌋' })).json().book.id).toBe(one.book.id);
+  });
+
+  it('only Goodreads\' series suffix is left out: volumes stay apart, in every script (philobiblos#86 review 2)', async () => {
+    expect(titleKey('Collected Poems (Volume 1)')).not.toBe(titleKey('Collected Poems (Volume 2)'));
+    expect(titleKey('Война и мир (том 1)')).not.toBe(titleKey('Война и мир (том 2)'));
+    expect(titleKey('三体 (第1巻)')).not.toBe(titleKey('三体 (第2巻)'));
+    expect(titleKey('Dune (Dune #1)')).toBe(titleKey('Dune'));
+    expect(titleKey('Harbour Lights (Coastlines, #2.5) ')).toBe(titleKey('Harbour Lights'));
+    expect(titleKey('Тихий Дон (Шолохов, #1)')).toBe(titleKey('Тихий Дон'));
+    // Not at the end, or no number sign: it counts.
+    expect(titleKey('(Coastlines, #2) Harbour Lights')).not.toBe(titleKey('Harbour Lights'));
+    expect(titleKey('Harbour Lights (illustrated)')).not.toBe(titleKey('Harbour Lights'));
+    // A title that is only the suffix keeps it.
+    expect(titleKey('(Coastlines, #2)')).toBe(textKey('Coastlines 2'));
+    // Linear on a run of unclosed parentheses and of "(…#": no quadratic backtracking (a title is at most a few hundred
+    // characters; this is a hundred times that).
+    const started = performance.now();
+    titleKey('('.repeat(50_000)); titleKey('(a#'.repeat(20_000)); titleKey(`(${'a'.repeat(50_000)}`);
+    expect(performance.now() - started).toBeLessThan(500);
+    const a = await app({ env: { PHILOBIBLOS_EGRESS: 'off' } });
+    const v1 = (await a.call(a.as('p_sam'), 'POST', '/people/p_sam/read-books', { title: 'Collected Poems (Volume 1)', author: 'Ada Reed' })).json();
+    const v2 = (await a.call(a.as('p_sam'), 'POST', '/people/p_sam/read-books', { title: 'Collected Poems (Volume 2)', author: 'Ada Reed' })).json();
+    expect(v1.book.id).not.toBe(v2.book.id);
+  });
+
+  it('"Surname, F: Title", as some lists write it, is read as its title (Latin or not); a full first name is not that', () => {
+    expect(titleKey('Okafor, M: The Long Tide of Markets')).toBe(titleKey('The Long Tide of Markets'));
+    expect(titleKey('Okafor, M.: The Long Tide of Markets')).toBe(titleKey('The Long Tide of Markets'));
+    expect(titleKey('Толстой, Л: Война и мир')).toBe(titleKey('Война и мир'));
+    expect(titleKey('Okafor, Mira: The Long Tide of Markets')).not.toBe(titleKey('The Long Tide of Markets'));
+  });
+
   it('Open Library\'s answer titled "2" is not 三体 2', async () => {
     const e: Egress = { ...nowherePush, get: async (url) => ({ status: 200, type: 'application/json', url, body: Buffer.from(JSON.stringify({ docs: [{ key: '/works/OL9W', title: '2', author_name: ['Bo Berg'] }] })) }) };
     expect(await identify(e, { title: '三体 2', author: null })).toBeNull();
@@ -667,6 +713,50 @@ describe('the review\'s other findings (philobiblos#86)', () => {
     a.db.insert(t.book).values({ id: 'b_ed1', title: 'Tides of Trade', authorsJson: '["Mira Okafor"]', isbn13: I3, audience: 'adult', normKey: 'x', createdAt: TODAY }).run();
     expect((await a.call(a.as('p_alex'), 'POST', '/people/p_alex/imports', { csv: `title,author,isbn\nTides of Trade,Mira Okafor,${I2}\n` })).json()).toMatchObject({ books: 1, added: 1 });
     expect(reading(a.db, 'p_alex', 'b_ed1')).toBeUndefined();
+  });
+
+  it('a book removed while an import is being looked up is never the one its row names: the row gets a book again', async () => {
+    const base = openLibrary([
+      { isbn13: I1, key: '/works/OL1W', title: 'Harbour Lights of Quillmere', author: 'Ines Varga', subjects: [] },
+      { isbn13: I2, key: '/works/OL5W', title: 'Tides of Trade', author: 'Mira Okafor', subjects: [] },
+    ]);
+    const db = household();
+    // The household's "Tides of Trade" (no ISBN), and a book added after it: removing it leaves the newest row as it was.
+    db.insert(t.book).values({ id: 'b_tides', title: 'Tides of Trade', authorsJson: '["Mira Okafor"]', audience: 'adult', normKey: 'x', createdAt: TODAY }).run();
+    db.insert(t.book).values({ id: 'b_later', title: 'Paper Boats', authorsJson: '[]', audience: 'adult', normKey: 'x', createdAt: TODAY }).run();
+    const ol: Egress = { ...base, get: async (url, want) => {
+      if (url.includes(I2)) db.delete(t.book).where(eq(t.book.id, 'b_tides')).run();
+      return base.get(url, want);
+    } };
+    const a = await app({ ol, db });
+    await a.call(a.as('p_alex'), 'POST', '/people/p_alex/imports', { pasted: `${I1}\n${I2}` });
+    await a.settle();
+    const tides = db.select().from(t.book).where(eq(t.book.title, 'Tides of Trade')).all();
+    expect(tides.map((b) => b.id)).not.toContain('b_tides');
+    expect(tides).toHaveLength(1);
+    expect(reading(db, 'p_alex', tides[0]!.id)?.status).toBe('read');
+  });
+
+  it('a book added in a removed book\'s place (the same rowid) is still seen: no second copy', async () => {
+    const base = openLibrary([{ isbn13: I2, key: '/works/OL5W', title: 'Tides of Trade', author: 'Mira Okafor', subjects: [] }]);
+    const db = household();
+    // The newest book is one about to go; the first row is one Open Library does not know (the index is read after it).
+    db.insert(t.book).values({ id: 'b_gone', title: 'Paper Boats', authorsJson: '[]', audience: 'adult', normKey: 'x', createdAt: TODAY }).run();
+    const rowidOf = (id: string) => db.get<{ r: number }>(sql`select rowid as r from book where id = ${id}`).r;
+    const gone = rowidOf('b_gone');
+    const ol: Egress = { ...base, get: async (url, want) => {
+      if (url.includes(I2) && db.select().from(t.book).where(eq(t.book.id, 'b_gone')).get()) {
+        db.delete(t.book).where(eq(t.book.id, 'b_gone')).run();
+        db.insert(t.book).values({ id: 'b_meanwhile', title: 'Tides of Trade', authorsJson: '["Mira Okafor"]', audience: 'adult', normKey: 'x', createdAt: TODAY }).run();
+      }
+      return base.get(url, want);
+    } };
+    const a = await app({ ol, db });
+    expect((await a.call(a.as('p_alex'), 'POST', '/people/p_alex/imports', { pasted: `${I3}\n${I2}` })).json()).toMatchObject({ pending: 2 });
+    await a.settle();
+    expect(rowidOf('b_meanwhile')).toBe(gone); // SQLite gave it the removed book's rowid: max(rowid) never moved
+    expect(db.select().from(t.book).where(eq(t.book.title, 'Tides of Trade')).all().map((b) => b.id)).toEqual(['b_meanwhile']);
+    expect(reading(db, 'p_alex', 'b_meanwhile')?.status).toBe('read');
   });
 
   it('a book added while an import is being looked up is the one its row then names, not a second copy', async () => {

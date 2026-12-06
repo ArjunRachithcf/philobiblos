@@ -229,6 +229,13 @@ describe('Open Library', () => {
     ];
     expect(pickSearchDoc(docs, 'The Long Tide of Markets', 'Mira Okafor')?.key).toBe('/works/OL4W');
     expect(pickSearchDoc('nope', 'x', undefined)).toBeNull();
+    // In another script: its own letters pick the work (philobiblos#86 review 2), never the first answer with no Latin ones.
+    const cyr = [
+      { key: '/works/OL5W', title: 'Анна Каренина', author_name: ['Лев Толстой'] },
+      { key: '/works/OL6W', title: 'Война и мир', author_name: ['Лев Толстой'] },
+    ];
+    expect(pickSearchDoc(cyr, 'Война и мир', 'Лев Толстой')?.key).toBe('/works/OL6W');
+    expect(pickSearchDoc(cyr, 'Идиот', 'Лев Толстой')).toBeNull();
   });
 
   it('by ISBN, then the work; a work key that is not one is never followed', async () => {

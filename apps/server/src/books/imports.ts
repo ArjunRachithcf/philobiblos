@@ -66,10 +66,17 @@ export function importTarget(db: Db, viewerId: string, personId: string): Person
 
 interface Known { id: string; authors: string[]; isbn13: string | null }
 /** The household's books by ISBN and by title (titleKey), read once for a whole import. */
-interface Index { isbn: Map<string, string>; title: Map<string, Known[]>; top: number }
+interface Index { isbn: Map<string, string>; title: Map<string, Known[]>; top: string }
 
-/** The books table's newest row (one step down its b-tree): an index made at it holds every book added since. */
-const newest = (db: Db) => db.select({ top: sql<number | null>`max(rowid)` }).from(t.book).get()?.top ?? 0;
+/**
+ * The books table's newest row, as its rowid and its id (one step down its b-tree): every insert makes a new newest row
+ * (rowid max + 1) with an id never used before (a ULID), so the marker changes with each book added, even one that took
+ * a removed book's rowid (philobiblos#86 review). A removed book alone leaves it or not; matching re-checks a book it names.
+ */
+const newest = (db: Db) => {
+  const r = db.select({ rowid: sql<number>`rowid`, id: t.book.id }).from(t.book).orderBy(sql`rowid desc`).limit(1).get();
+  return r ? `${r.rowid}:${r.id}` : '';
+};
 
 function index(db: Db): Index {
   const ix: Index = { isbn: new Map(), title: new Map(), top: newest(db) };
