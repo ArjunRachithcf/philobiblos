@@ -9,6 +9,12 @@
 // together are one setting (SETTINGS below): once any new name of a setting is set, every old name of that setting is
 // ignored, so old and new never mix (an old database file next to a new data folder).
 //
+// One mix is refused outright (philobiblos#33): PHILOBIBLOS_KEYS_DIR beside an old SHELF_SEALING_KEY or
+// SHELF_SEALING_KEY_FILE that would be read (no new sealing key name set). The old key would still be the key, and the new folder would look like where it lives; once the
+// old name went, standalone would make a fresh sealing.key in that folder and no sealed secret would open again. So the
+// start stops and names both, and the household keeps one. The output carries the new names only (each old name is read
+// into its new one, or ignored), so resolving it again finds nothing old to refuse or warn about.
+//
 // The image's own defaults (the folders, the address it listens on) are applied here, after the old names, and not
 // with the Dockerfile's ENV: an ENV PHILOBIBLOS_DATA_DIR would win over a household's SHELF_DATA_DIR and open an empty
 // database somewhere else, and data must never move silently.
@@ -53,6 +59,17 @@ const defaultWarn: Warn = (m) => process.emitWarning(m, { type: 'DeprecationWarn
  * image's defaults for what is still unset or empty. The first call in a process that sees a SHELF_* name warns once; `warn` is for tests.
  */
 export function resolveEnv(env: Env = process.env, warn: Warn = defaultWarn): Env {
+  const keysDir = `${ENV_PREFIX}KEYS_DIR`;
+  const oldKeys = ['SEALING_KEY', 'SEALING_KEY_FILE'].map((s) => LEGACY_ENV_PREFIX + s).filter((k) => set(env[k]));
+  // Only when the old key would be the key: with a new PHILOBIBLOS_SEALING_KEY(_FILE) set, the old names are ignored (and
+  // the warning says so), the new key is the key, and the folder makes nothing.
+  const newKey = ['SEALING_KEY', 'SEALING_KEY_FILE'].some((s) => set(env[ENV_PREFIX + s]));
+  if (set(env[keysDir]) && oldKeys.length && !newKey) {
+    throw new Error(`${keysDir} and ${oldKeys.join(' and ')} are both set: keep one. The sealing key is the old one; `
+      + `to keep it, leave out ${keysDir} (and rename ${oldKeys.join(', ')} to ${oldKeys.map((k) => ENV_PREFIX + k.slice(LEGACY_ENV_PREFIX.length)).join(', ')}); `
+      + `to keep the folder, put that key there as sealing.key first, then leave out ${oldKeys.join(' and ')}. `
+      + 'Nothing was started and no key was made (docs/security.md, "The rename from Shelf").');
+  }
   const out: Env = { ...env };
   const read: string[] = [], ignored: string[] = [];
   const groupOf = (suffix: string) => SETTINGS.find((g) => g.includes(suffix)) ?? [suffix];
@@ -72,6 +89,7 @@ export function resolveEnv(env: Env = process.env, warn: Warn = defaultWarn): En
     if (newSet(suffix)) ignored.push(k);
     else { out[ENV_PREFIX + suffix] = v; read.push(k); }
   }
+  for (const k of Object.keys(out)) if (k.startsWith(LEGACY_ENV_PREFIX)) delete out[k];
   if (env[IN_IMAGE] === '1') for (const [k, v] of Object.entries(IMAGE_DEFAULTS)) if (!set(out[k])) out[k] = v;
   if ((read.length || ignored.length) && !warned) {
     warned = true;

@@ -1,7 +1,9 @@
 // The settings' old names (philobiblos#30): SHELF_* is read as PHILOBIBLOS_* for one release, with one warning that
 // names the variables and never a value; PHILOBIBLOS_* wins when both are set; the image's defaults never win over a
 // household's old name (its data would open somewhere else).
-import { readFileSync } from 'node:fs';
+import { mkdtempSync, readdirSync, readFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
 import { afterEach, describe, expect, it } from 'vitest';
 import { IMAGE_DEFAULTS, LEGACY_NAMES_UNTIL, resetLegacyEnvWarning, resolveEnv } from '@philobiblos/contracts/env';
 import { loadConfig } from '../src/config';
@@ -132,5 +134,69 @@ describe('SHELF_* (until 0.2.0)', () => {
     for (const v of [VERSION, manifest]) {
       expect(v.split('.').slice(0, 2).join('.'), `${v}: remove SHELF_*, the shelf_session cookie and the image's shelf command (philobiblos#30)`).toBe(LEGACY_NAMES_UNTIL);
     }
+  });
+});
+
+describe('PHILOBIBLOS_KEYS_DIR beside an old sealing key (philobiblos#33)', () => {
+  const OLD_KEY = { SHELF_SEALING_KEY: SECRET };
+  const OLD_FILE = { SHELF_SEALING_KEY_FILE: '/old/sealing.key' };
+
+  it.each([
+    ['SHELF_SEALING_KEY', OLD_KEY, /PHILOBIBLOS_KEYS_DIR and SHELF_SEALING_KEY are both set: keep one/],
+    ['SHELF_SEALING_KEY_FILE', OLD_FILE, /PHILOBIBLOS_KEYS_DIR and SHELF_SEALING_KEY_FILE are both set: keep one/],
+    ['both old names', { ...OLD_KEY, ...OLD_FILE }, /PHILOBIBLOS_KEYS_DIR and SHELF_SEALING_KEY and SHELF_SEALING_KEY_FILE are both set/],
+  ])('with %s: the start is refused, naming both, and no key is made', (_n, old, message) => {
+    const keys = mkdtempSync(join(tmpdir(), 'philobiblos-keys-'));
+    for (const env of [{ PHILOBIBLOS_KEYS_DIR: keys, ...old }, { ...old, PHILOBIBLOS_KEYS_DIR: keys }, { PHILOBIBLOS_KEYS_DIR: keys, ...old, PHILOBIBLOS_IN_IMAGE: '1' }]) {
+      const said: string[] = [];
+      expect(() => resolveEnv(env, (m) => said.push(m))).toThrow(message);
+      expect(() => loadConfig(env)).toThrow(message);
+      expect(said).toEqual([]);
+    }
+    expect(readdirSync(keys)).toEqual([]);
+    // The message names the settings, never a value (SHELF_SEALING_KEY is the key itself).
+    try { loadConfig({ PHILOBIBLOS_KEYS_DIR: keys, ...OLD_KEY }); } catch (e) {
+      expect((e as Error).message).not.toContain(SECRET);
+      expect((e as Error).message).not.toContain(keys);
+    }
+  });
+
+  it('not refused when a new sealing key name is set too: the new key is the key, the old name ignored with the warning (review of #85)', () => {
+    for (const fresh of [{ PHILOBIBLOS_SEALING_KEY_FILE: '/run/secrets/k' }, { PHILOBIBLOS_SEALING_KEY: SECRET }]) {
+      for (const old of [OLD_KEY, OLD_FILE, { ...OLD_KEY, ...OLD_FILE }]) {
+        const said: string[] = [];
+        resetLegacyEnvWarning();
+        const env = { PHILOBIBLOS_KEYS_DIR: '/keys', ...fresh, ...old };
+        expect(resolveEnv(env, (m) => said.push(m))).not.toHaveProperty('PHILOBIBLOS_SEALING_KEY' in fresh ? 'PHILOBIBLOS_SEALING_KEY_FILE' : 'PHILOBIBLOS_SEALING_KEY');
+        expect(said[0]).toMatch(/ignored SHELF_SEALING_KEY/);
+        expect(loadConfig(env).sealingKey).toEqual('PHILOBIBLOS_SEALING_KEY' in fresh ? { value: SECRET } : { file: '/run/secrets/k', create: false });
+      }
+    }
+    // A blank new name is no name: the old key would be read, so refused.
+    expect(() => loadConfig({ PHILOBIBLOS_KEYS_DIR: '/keys', PHILOBIBLOS_SEALING_KEY_FILE: ' ', ...OLD_FILE })).toThrow(/keep one/);
+  });
+
+  it('a blank PHILOBIBLOS_KEYS_DIR or a blank old key is no value: nothing to refuse', () => {
+    expect(loadConfig({ PHILOBIBLOS_KEYS_DIR: ' ', PHILOBIBLOS_IN_IMAGE: '1', ...OLD_FILE }).sealingKey).toEqual({ file: '/old/sealing.key', create: false });
+    expect(loadConfig({ PHILOBIBLOS_KEYS_DIR: '/srv/keys', SHELF_SEALING_KEY: ' ', SHELF_SEALING_KEY_FILE: '' }).sealingKey).toEqual({ file: '/srv/keys/sealing.key', create: true });
+  });
+
+  it('what is not the household\'s choice never refuses: the image\'s /keys, SHELF_KEYS_DIR, and a second resolve', () => {
+    // The image's default /keys beside an old key: the old key, as before.
+    expect(loadConfig({ PHILOBIBLOS_IN_IMAGE: '1', ...OLD_FILE }).sealingKey).toEqual({ file: '/old/sealing.key', create: false });
+    // The old folder's name with an old key: both old, the key wins as it always did.
+    expect(loadConfig({ SHELF_KEYS_DIR: '/srv/keys', ...OLD_KEY }).sealingKey).toEqual({ value: SECRET });
+    // The seed command resolves once and hands that to loadConfig, which resolves again: the output holds new names only.
+    for (const raw of [{ PHILOBIBLOS_IN_IMAGE: '1', ...OLD_FILE }, { SHELF_KEYS_DIR: '/srv/keys', ...OLD_KEY }]) {
+      const once = resolveEnv(raw, () => {});
+      expect(Object.keys(once).filter((k) => k.startsWith('SHELF_'))).toEqual([]);
+      expect(loadConfig(once).sealingKey).toEqual(loadConfig(raw).sealingKey);
+    }
+  });
+
+  it('alone, each still works', () => {
+    expect(loadConfig({ PHILOBIBLOS_KEYS_DIR: '/srv/keys' }).sealingKey).toEqual({ file: '/srv/keys/sealing.key', create: true });
+    expect(loadConfig(OLD_FILE).sealingKey).toEqual({ file: '/old/sealing.key', create: false });
+    expect(loadConfig(OLD_KEY).sealingKey).toEqual({ value: SECRET });
   });
 });

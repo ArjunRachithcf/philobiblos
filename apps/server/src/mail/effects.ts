@@ -205,24 +205,43 @@ export const MAYBE_TYPED_DAYS = 30;
  * An invoice's line, as two invoices are compared: the book it names (null: none), its copies and what they cost
  * together; `slack`, the cents its total may be off, one for each time it was a line taken in part (its total a share).
  */
-export interface Part { bookId: string | null; qty: number; totalC: number; slack?: number }
-/** Copies of a book and what the invoice holding them charges for them, as two invoices share them (kept with the answer that they are one purchase: philobiblos#64). */
-export interface Shared { bookId: string; qty: number; totalC: number }
+export interface Part {
+  bookId: string | null; qty: number; totalC: number; slack?: number;
+  /** A mailed invoice's line that named no book Philobiblos has (and was not added from the Inbox since): a wildcard (philobiblos#70). */
+  unplaced?: true;
+}
+/**
+ * Copies of a book and what the invoice holding them charges for them, as two invoices share them (kept with the answer
+ * that they are one purchase: philobiblos#64). With `line` (philobiblos#70): the typed line, of that book, that a
+ * mailed line Philobiblos could not place was answered to be; `line` is that mail line's place in the mail. The typed
+ * one counts its copies; the mail's line is settled by it, never offered in the Inbox again.
+ */
+export interface Shared { bookId: string; qty: number; totalC: number; line?: number }
+
+/** A line a wildcard pairs with (`take`): whole, untouched, the same copies at the same total. */
+const twin = (a: Part, b: Part) => a.qty === b.qty && a.totalC === b.totalC && !a.slack && !b.slack;
 
 /**
  * What one invoice's copies (`inner`, every line naming a book) take of another's lines (`outer`): per outer line, how
  * many copies, and what the copies taken cost at the outer's prices (a line taken in part, its share of the line's
  * total; `partial` counts those, each up to a cent off). Of a book's lines, those nearest the inner's price for it are
  * taken first (a shop may bill one book on two lines at two prices). Null when the outer lacks some of them.
+ *
+ * With `wild` (comparing two invoices, philobiblos#70), a mailed line Philobiblos could not place (`unplaced`) stands for
+ * one line of the other invoice: the same copies at the same total, whole, of any book or of one not known yet; and an
+ * inner line naming no known book (a typed book Philobiblos would add) may be such a mail line. Only after every book
+ * both name is taken, so a wildcard never takes what a named copy can, and only beside at least one such book. Each such pair is in `pairs` (outer, inner), not
+ * in `shared`. Without `wild` (taking shared copies away, `less`), an inner line with no book is refused, as always.
  */
-function take(outer: Part[], inner: Part[]): { taken: number[]; amount: number; partial: number; shared: Shared[] } | null {
-  if (!inner.length || inner.some((l) => !l.bookId)) return null;
-  const want = new Map<string, { qty: number; c: number }>();
-  for (const l of inner) {
-    const w = want.get(l.bookId!) ?? { qty: 0, c: 0 };
-    want.set(l.bookId!, { qty: w.qty + l.qty, c: w.c + l.totalC });
+function take(outer: Part[], inner: Part[], wild = false): { taken: number[]; amount: number; partial: number; shared: Shared[]; pairs: { outer: number; inner: number }[] } | null {
+  if (!inner.length || (!wild && inner.some((l) => !l.bookId))) return null;
+  const want = new Map<string, { qty: number; c: number; lines: number[] }>();
+  for (const [j, l] of inner.entries()) {
+    if (!l.bookId) continue;
+    const w = want.get(l.bookId) ?? { qty: 0, c: 0, lines: [] };
+    want.set(l.bookId, { qty: w.qty + l.qty, c: w.c + l.totalC, lines: [...w.lines, j] });
   }
-  const shared = [...want].map(([bookId, w]) => ({ bookId, qty: w.qty, totalC: w.c }));
+  const asked = new Map([...want].map(([b, w]) => [b, w.qty]));
   const off = (l: Part) => (l.bookId && want.has(l.bookId) ? Math.abs(l.totalC / l.qty - want.get(l.bookId)!.c / want.get(l.bookId)!.qty) : 0);
   const taken = outer.map(() => 0);
   // The cents the amount may be off: a line taken in part, and any line whose total was a share already.
@@ -237,7 +256,34 @@ function take(outer: Part[], inner: Part[]): { taken: number[]; amount: number; 
     amount += share(l, k);
     partial += (l.slack ?? 0) + (k < l.qty ? 1 : 0);
   }
-  return [...want.values()].every((w) => w.qty === 0) ? { taken, amount, partial, shared } : null;
+  const pairs: { outer: number; inner: number }[] = [];
+  const paired = new Set<string>();
+  if (wild) {
+    const pair = (j: number, ok: (o: Part) => boolean) => {
+      const i = outer.findIndex((o, at) => !taken[at] && twin(o, inner[j]!) && ok(o));
+      if (i < 0) return false;
+      taken[i] = outer[i]!.qty;
+      amount += outer[i]!.totalC;
+      pairs.push({ outer: i, inner: j });
+      return true;
+    };
+    // A book of the inner that the outer names nowhere, on one line: an unplaced mail line of the outer may be it.
+    for (const [b, w] of want) {
+      if (w.qty !== asked.get(b) || w.lines.length !== 1 || !pair(w.lines[0]!, (o) => !!o.unplaced)) continue;
+      w.qty = 0;
+      paired.add(b);
+    }
+    // An inner line with no book: an unplaced mail line stands for any outer line; a typed book not known yet only for
+    // an unplaced mail line of the outer.
+    for (const [j, l] of inner.entries()) {
+      if (l.bookId) continue;
+      if (!pair(j, (o) => !!l.unplaced || !!o.unplaced)) return null;
+    }
+  }
+  const shared = [...want].filter(([b]) => !paired.has(b)).map(([bookId]) => ({ bookId, qty: asked.get(bookId)!, totalC: inner.reduce((n, l) => n + (l.bookId === bookId ? l.totalC : 0), 0) }));
+  // A wildcard only beside a book both invoices name: two invoices whose lines pair only so are never asked about.
+  if (pairs.length && !shared.length) return null;
+  return [...want.values()].every((w) => w.qty === 0) ? { taken, amount, partial, shared, pairs } : null;
 }
 /** What `k` of a line's copies cost: the line's total for all of them, else their share of it. */
 const share = (l: Part, k: number) => (k === l.qty ? l.totalC : Math.round((l.totalC * k) / l.qty));
@@ -254,8 +300,13 @@ export interface Overlap {
   rest: (Part & { at: number })[];
   /** The copies the two share, by book. */
   shared: Shared[];
-  /** How many copies they share. */
+  /** How many copies they share (`wild`'s too). */
   copies: number;
+  /**
+   * The lines paired by an unplaced mail line (philobiblos#70), by their places in `earlier` and `later`: one of the two
+   * is the mail's line Philobiblos could not place, the other the typed line it may be. Not in `shared` nor in `rest`.
+   */
+  wild: { earlier: number; later: number }[];
 }
 
 /**
@@ -267,21 +318,45 @@ export interface Overlap {
 export function overlap<L extends Part>(earlier: Part[], later: L[]): Overlap | null {
   const total = (ls: Part[]) => ls.reduce((n, l) => n + l.totalC, 0);
   const fits = (t: ReturnType<typeof take>, inner: Part[]) => !!t && Math.abs(t.amount - total(inner)) <= t.partial;
-  const copies = (s: Shared[]) => s.reduce((n, l) => n + l.qty, 0);
-  const inLater = take(later, earlier);
+  const copies = (s: Shared[], wild: { earlier: number }[]) => s.reduce((n, l) => n + l.qty, 0) + wild.reduce((n, w) => n + earlier[w.earlier]!.qty, 0);
+  const inLater = take(later, earlier, true);
   if (inLater && fits(inLater, earlier)) {
     const rest = later.flatMap((l, at) => (inLater.taken[at] === l.qty ? [] : [{ ...left(l, inLater.taken[at]!), at }]));
-    return { holds: rest.length ? 'more' : 'same', rest, shared: inLater.shared, copies: copies(inLater.shared) };
+    const wild = inLater.pairs.map((p) => ({ earlier: p.inner, later: p.outer }));
+    return { holds: rest.length ? 'more' : 'same', rest, shared: inLater.shared, copies: copies(inLater.shared, wild), wild };
   }
-  const inEarlier = take(earlier, later);
-  return inEarlier && fits(inEarlier, later) ? { holds: 'part', rest: [], shared: inEarlier.shared, copies: copies(inEarlier.shared) } : null;
+  const inEarlier = take(earlier, later, true);
+  if (!inEarlier || !fits(inEarlier, later)) return null;
+  const wild = inEarlier.pairs.map((p) => ({ earlier: p.outer, later: p.inner }));
+  return { holds: 'part', rest: [], shared: inEarlier.shared, copies: copies(inEarlier.shared, wild), wild };
 }
 
-/** Lines less copies another invoice shares with them (`take`: nearest its price first, as `overlap` took them); every copy shared: none. */
-function less<L extends Part>(lines: L[], shared: Shared[] | 'all'): L[] {
+/**
+ * What an overlap of a typed entry's lines and a mail's takes, kept as `Shared` (philobiblos#64, #70): the books they
+ * share, and each typed line an unplaced mail line was paired with, as that line's book with `line` the mail line's
+ * place. `entryIs` says which of the overlap's two sides the entry was. Every typed line here names a book (a recorded
+ * entry's do; orders/entries.ts pairs a book it adds itself).
+ */
+export function sharedOf(o: Overlap, entry: Part[], mail: { index: number }[], entryIs: 'earlier' | 'later'): Shared[] {
+  return [...o.shared, ...o.wild.map((w) => {
+    const [e, m] = entryIs === 'earlier' ? [entry[w.earlier]!, mail[w.later]!] : [entry[w.later]!, mail[w.earlier]!];
+    return { bookId: e.bookId!, qty: e.qty, totalC: e.totalC, line: m.index };
+  })];
+}
+
+/**
+ * Lines less copies another invoice shares with them (`take`: nearest its price first, as `overlap` took them); every
+ * copy shared: none. A share with a `line` (philobiblos#70) takes a mail's line by its place (`index`, on a mail's
+ * lines), and its book's copies on a typed entry's.
+ */
+function less<L extends Part & { index?: number }>(lines: L[], shared: Shared[] | 'all'): L[] {
   if (shared === 'all') return [];
-  if (!shared.length) return lines;
-  const t = take(lines, shared);
+  const settled = new Set(shared.flatMap((s) => (s.line !== undefined ? [s.line] : [])));
+  const mail = lines.some((l) => l.index !== undefined);
+  if (mail) lines = lines.filter((l) => !settled.has(l.index!));
+  const by = mail ? shared.filter((s) => s.line === undefined) : shared;
+  if (!by.length) return lines;
+  const t = take(lines, by);
   // Shares that no longer fit (never expected): as if all of it were shared, so nothing is asked of it again.
   return t ? lines.map((l, i) => left(l, t.taken[i]!)).filter((l) => l.qty > 0) : [];
 }
@@ -301,12 +376,13 @@ export function mailParts(lines: unknown, added: Map<number, string | null> = ne
     // A line that named no book when it was read but was added from the Inbox since counts as the book it was added as.
     const bookId = typeof l.bookId === 'string' ? l.bookId : added.get(index) ?? null;
     if (typeof l.qty !== 'number' || l.qty < 1 || typeof l.totalC !== 'number') return null;
-    out.push({ index, bookId, qty: l.qty, totalC: l.totalC });
+    out.push({ index, bookId, qty: l.qty, totalC: l.totalC, ...(bookId ? {} : { unplaced: true as const }) });
   }
   return out;
 }
 
-const isShared = (v: unknown): v is Shared[] => Array.isArray(v) && v.every((s) => s && typeof s.bookId === 'string' && Number.isInteger(s.qty) && s.qty > 0 && Number.isInteger(s.totalC));
+const isShared = (v: unknown): v is Shared[] => Array.isArray(v) && v.every((s) => s && typeof s.bookId === 'string' && Number.isInteger(s.qty) && s.qty > 0 && Number.isInteger(s.totalC)
+  && (s.line === undefined || (Number.isInteger(s.line) && s.line >= 0)));
 /** What a typed entry kept as a mail's duplicate shares with it (its undo record's `shared`); one from before philobiblos#64: all of it. */
 const entryShared = (undoJson: string | null): Shared[] | 'all' => {
   const s = undoJson ? (JSON.parse(undoJson) as { shared?: unknown }).shared : undefined;
@@ -368,6 +444,16 @@ export function mailLeft(tx: Tx, r: { messageId: string; parsedJson: string | nu
 }
 
 /**
+ * A mail's lines Philobiblos could not place that a typed entry was answered to hold (philobiblos#70): the entry counts
+ * them, so the Inbox offers them no more. By their place in the mail.
+ */
+export function settledLines(tx: Tx, r: { messageId: string; parsedJson: string | null }): Set<number> {
+  const p = JSON.parse(r.parsedJson ?? '{}') as { duplicateOf?: unknown; shared?: unknown };
+  const all = [...mailEntries(p).map((id) => mailShared(p, id)), ...tx.select({ u: t.orderEntry.undoJson }).from(t.orderEntry).where(eq(t.orderEntry.duplicateOf, r.messageId)).all().map((e) => entryShared(e.u))];
+  return new Set(all.flatMap((s) => (s === 'all' ? [] : s.flatMap((x) => (x.line !== undefined ? [x.line] : [])))));
+}
+
+/**
  * The invoice typed in or imported (orders/entries.ts) that a mailed one may be (philobiblos#45), or null. An invoice
  * typed with no number, or for another shop than this connector (none, or the household's label for it), is never
  * counted once with the mail by its number; so a mail is held when one such entry, recorded in the last
@@ -404,8 +490,9 @@ export function entryWaitLeft(tx: Tx, e: { id: string; linesJson: string; duplic
     sql`json_extract(${t.mailSeen.parsedJson}, '$.maybeTyped') = ${e.id}`)).orderBy(t.mailSeen.seenAt).all();
   for (const w of waiting) {
     // One that no longer fits shares nothing (its answer "the same" is refused: inbox.ts answerTyped).
-    const o = overlap(lines, mailLeft(tx, w) ?? []);
-    if (o) lines = less(lines, o.shared);
+    const mail = mailLeft(tx, w) ?? [];
+    const o = overlap(lines, mail);
+    if (o) lines = less(lines, sharedOf(o, lines, mail, 'earlier'));
   }
   return lines;
 }
@@ -418,7 +505,11 @@ function fullest<T extends { o: Overlap | null }>(cs: T[]): (T & { o: Overlap })
 }
 
 /** A bookshop's invoice mail that a typed or imported one may be (`maybeMailed`): how they overlap, and its books' total. */
-export interface MailedInvoice { key: string; seenAt: string; date: string | null; day: string | null; number: string | null; overlap: Overlap; totalC: number }
+export interface MailedInvoice {
+  key: string; seenAt: string; date: string | null; day: string | null; number: string | null; overlap: Overlap; totalC: number;
+  /** The mail's unplaced lines the entry's lines may be (philobiblos#70): `line` the mail line's place, `at` the entry line's, its copies, and the title the mail gives it (as parsed and kept). */
+  settles: { line: number; at: number; qty: number; title: string | null }[];
+}
 
 /**
  * The bookshop's invoice mail that an invoice being typed or imported may be (philobiblos#58), or null: `maybeTyped`'s
@@ -445,9 +536,11 @@ export function maybeMailed(tx: Tx, e: { number: string | null; lines: Part[] },
     return { r, mail, o: mail ? overlap(mail, e.lines) : null };
   }));
   if (!best) return null;
-  const p = JSON.parse(best.r.parsedJson ?? '{}') as { date?: unknown; day?: unknown; invoiceNumber?: unknown };
+  const p = JSON.parse(best.r.parsedJson ?? '{}') as { date?: unknown; day?: unknown; invoiceNumber?: unknown; lines?: unknown };
   const str = (v: unknown) => (typeof v === 'string' ? v : null);
-  return { key: best.r.messageId, seenAt: best.r.seenAt, date: str(p.date), day: str(p.day), number: str(p.invoiceNumber), overlap: best.o, totalC: best.mail!.reduce((n, l) => n + l.totalC, 0) };
+  const titleAt = (i: number) => (Array.isArray(p.lines) && p.lines[i] && typeof p.lines[i] === 'object' ? str((p.lines[i] as { title?: unknown }).title) : null);
+  const settles = best.o.wild.map((w) => { const m = best.mail![w.earlier]!; return { line: m.index, at: w.later, qty: m.qty, title: titleAt(m.index) }; });
+  return { key: best.r.messageId, seenAt: best.r.seenAt, date: str(p.date), day: str(p.day), number: str(p.invoiceNumber), overlap: best.o, totalC: best.mail!.reduce((n, l) => n + l.totalC, 0), settles };
 }
 
 /**

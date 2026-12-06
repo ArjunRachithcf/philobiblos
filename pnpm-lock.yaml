@@ -242,6 +242,9 @@ importers:
       postal-mime:
         specifier: 4.2.0
         version: 4.2.0
+      tldts:
+        specifier: 7.4.19
+        version: 7.4.19
       ulid:
         specifier: 3.0.2
         version: 3.0.2

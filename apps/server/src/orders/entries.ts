@@ -21,10 +21,17 @@
 //
 // An invoice that may be one a bookshop's mail brought and counted already (mail/effects.ts maybeMailed; philobiblos#58)
 // is asked about before it counts: 409 with the mail ("Is this the invoice that came by mail on …?"), and the person
-// sends it again with the answer (`mailed`). The same: it is kept as that mail's duplicate (duplicate_of) and counts
-// nothing; another purchase: it counts. A dry run names the question and asks nothing. One holding the mail's books and
-// more, or part of them, is asked alike (philobiblos#64): the same counts only what it holds beyond the mail, never a
-// book twice; one holding two mails' books is refused, to be recorded apart.
+// sends it again with the answers so far (`mailed`, one a mail: philobiblos#70). The same: it is kept as that mail's
+// duplicate (duplicate_of) and counts nothing; another purchase: it counts, and the next mail that fits it, if any, is
+// asked about. A dry run names the question and asks nothing. One holding the mail's books and more, or part of them, is
+// asked alike (philobiblos#64): the same counts only what it holds beyond the mail, never a book twice; what it holds
+// beyond is asked about in turn when another mail fits it, and refused, to be recorded apart, only when that mail too is
+// answered the same (an entry is the duplicate of one mail).
+//
+// A line of the mail Philobiblos could not place (no book it knows) may be a line of the entry (philobiblos#70): the
+// same copies at the same total. It is asked about as one of the mail's lines; the entry counts it either way (the
+// mail never did), and the same also settles the mail's line, kept in the undo record's `shared` with its place in the
+// mail, so adding it from the Inbox later is refused instead of counting the book twice.
 import { and, desc, eq, inArray, isNull, sql } from 'drizzle-orm';
 import { ulid } from 'ulid';
 import type { Db } from '../db/open';
@@ -35,7 +42,7 @@ import { currencyDigits } from '../household/currency';
 import { amountProblem, getMoney } from '../household/money';
 import { actsFor, getPerson, household, view } from '../household/people';
 import { DAY, longDay } from '../inbox/inbox';
-import { invoiceOrders, keys, mailItemId, mailsOfEntry, matchBook, maybeMailed, orderBooks, quoteOrder, receive, type BookKey, type Delivered, type MailedInvoice, type Shared, type Tx } from '../mail/effects';
+import { invoiceOrders, keys, mailItemId, mailsOfEntry, matchBook, maybeMailed, orderBooks, quoteOrder, receive, type BookKey, type Delivered, type MailedInvoice, type Part, type Shared, type Tx } from '../mail/effects';
 import { safeField } from '../mail/read';
 import { norm } from '../seed/import';
 import { CsvError, parseCsv } from './csv';
@@ -51,6 +58,13 @@ export interface MaybeMailed {
   more?: number;
   /** The entry is part of the mail (philobiblos#64): the same counts nothing. */
   part?: true;
+  /**
+   * Copies of the mail's lines Philobiblos could not place that the entry's lines may be (philobiblos#70): the entry
+   * counts them either way; the same also settles the mail's lines.
+   */
+  unplaced?: number;
+  /** Which row of the entry each such mail line may be, and what the mail calls it (safeField, as the Inbox shows it): so a coincidence of price shows. */
+  settles?: { row: number; title: string | null }[];
 }
 
 export class EntryError extends Error {
@@ -245,7 +259,8 @@ export function recordEntry(db: Db, me: string, body: unknown, now = new Date(),
     if (body.shop !== undefined) return bad('shop: only an invoice names one (a quote is its order\'s)');
     if (body.mailed !== undefined) return bad('mailed: only an invoice is asked about a mail');
   } else if (body.month !== undefined) return bad('month: only a quote names its order\'s month');
-  const answer = body.mailed === undefined ? null : answerOf(body.mailed);
+  const answers = body.mailed === undefined ? [] : answersOf(body.mailed);
+  const answerFor = (mail: string) => answers.find((a) => a.mail === mail)?.answer ?? null;
   const acquiredAt = kind === 'invoice' && body.date !== undefined ? checkDate(body.date, now) : now.toISOString();
 
   let number: string | null = null;
@@ -319,22 +334,40 @@ export function recordEntry(db: Db, me: string, body: unknown, now = new Date(),
         // The bookshop's mail it may be (philobiblos#58), or one it holds or is part of (philobiblos#64).
         const ids = given.map((g) => matchBook(books, { ean: g.isbn, title: g.title, author: g.author }));
         const parts = given.map((g, i) => ({ bookId: ids[i] ?? null, qty: g.qty, totalC: g.price! * g.qty }));
-        const fit = maybeMailed(tx, { number, lines: parts }, iso);
+        // Of the mails that fit, the first not answered another purchase (philobiblos#70: an answer per mail); each
+        // answered so is passed over, and the next that fits is the question.
+        const fitting = (lines: Part[], skip: string[]) => {
+          for (;;) {
+            const m = maybeMailed(tx, { number, lines }, iso, skip);
+            if (!m || answerFor(mailItemId(m.key)) !== 'another') return m;
+            skip.push(m.key);
+          }
+        };
+        const passed: string[] = [];
+        const fit = fitting(parts, passed);
         const asked = fit && askedOf(fit);
-        // What it holds beyond the mail may be another mail's books: one question could count them twice, so it is
-        // refused and recorded apart, each part asked about on its own.
-        const also = fit?.overlap.rest.length ? maybeMailed(tx, { number, lines: fit.overlap.rest }, iso, [fit.key]) : null;
-        if (asked && also) throw new EntryError(409, `this invoice holds books of two invoices that came by mail (on ${longDay(asked.cameOn)} and ${longDay(askedOf(also).cameOn)}): record the books of each apart`);
-        // An answer about this mail answers it; none, or one about another mail, asks (a dry run only names it).
-        const answered = asked && answer?.mail === asked.mail ? answer.answer : null;
+        const answered = asked ? answerFor(asked.mail) : null;
+        // An answer about a mail that fits answers it; none asks (a dry run only names it).
         if (asked && !answered && !dryRun) throw new EntryError(409, question(asked), asked);
-        if (!asked && answer?.answer === 'same') throw new EntryError(409, 'no mail fits this invoice now: record it as it is, or check it again');
+        if (!asked && answers.some((a) => a.answer === 'same')) throw new EntryError(409, 'no mail fits this invoice now: record it as it is, or check it again');
         if (asked && !answered) maybe = asked;
         // The same purchase as the mail: kept as its duplicate, and only what it holds beyond the mail counts.
-        if (asked && answered === 'same') same = { key: fit!.key, asked };
-        const counted = new Map(same ? fit!.overlap.rest.map((r) => [r.at, r.qty]) : given.map((g, i) => [i, g.qty]));
-        // The copies it shares with the mail, kept with it: the rest of the mail may be another entry's (mail/effects.ts mailLeft).
-        if (same) undo.shared = fit!.overlap.shared;
+        if (asked && answered === 'same') {
+          // What it holds beyond the mail may be another mail's books: asked about in turn (philobiblos#70); the same
+          // to both is refused (an entry stands for one mail), to be recorded apart, each part asked about on its own.
+          const also = fit!.overlap.rest.length ? fitting(fit!.overlap.rest, [...passed, fit!.key]) : null;
+          const next = also && askedOf(also);
+          const then = next ? answerFor(next.mail) : null;
+          if (next && then === 'same') throw new EntryError(409, `this invoice holds books of two invoices that came by mail (on ${longDay(asked.cameOn)} and ${longDay(next.cameOn)}): record the books of each apart`);
+          if (next && !dryRun) throw new EntryError(409, question(next), next);
+          if (next) maybe = next;
+          same = { key: fit!.key, asked };
+        }
+        // The rows that count: all of them, or with the same, those beyond the mail and those its unplaced lines may be
+        // (the mail never counted those: philobiblos#70).
+        const counted = new Map(same ? [...fit!.overlap.rest.map((r) => [r.at, r.qty] as const), ...fit!.settles.map((x) => [x.at, given[x.at]!.qty] as const)] : given.map((g, i) => [i, g.qty] as const));
+        /** The book each row counts as, to keep what it settles of the mail. */
+        const rowBook = new Map<number, string>();
         const invoiced = new Map<string, number>();
         // What it does, kept to undo it (undoEntry): the values each row had before it, and the ones it left.
         const priced = new Map<string, OfferRow | null>();
@@ -361,7 +394,13 @@ export function recordEntry(db: Db, me: string, body: unknown, now = new Date(),
           if (ordered) invoiced.set(ordered, (invoiced.get(ordered) ?? 0) + g.price! * qty);
           const piled = !!person && tx.insert(t.reading).values({ personId: person.id, bookId: id, status: 'to_read', updatedAt: iso }).onConflictDoNothing().run().changes > 0;
           undo.lines.push({ ...trace, bookId: id, orderId: ordered, priceC: g.price!, acquiredAt, reading: piled ? person!.id : null });
+          rowBook.set(i, id);
           out.push(lineView(g, books.find((b) => b.id === id)!, isNew));
+        }
+        // The copies it shares with the mail, kept with it: the rest of the mail may be another entry's (mail/effects.ts
+        // mailLeft); and the mail's unplaced lines it holds, settled by its own rows (philobiblos#70).
+        if (same) {
+          undo.shared = [...fit!.overlap.shared, ...fit!.settles.map((x) => ({ bookId: rowBook.get(x.at)!, qty: given[x.at]!.qty, totalC: given[x.at]!.price! * given[x.at]!.qty, line: x.line }))];
         }
         for (const [id, c] of invoiced) {
           const o = tx.select().from(t.order).where(eq(t.order.id, id)).get()!;
@@ -412,13 +451,25 @@ export function recordEntry(db: Db, me: string, body: unknown, now = new Date(),
   }
 }
 
-/** The answer to "Is this the invoice that came by mail on …?", sent with the entry again (`mailed`). */
-function answerOf(v: unknown): { mail: string; answer: 'same' | 'another' } {
-  if (!isObject(v)) return bad('mailed: { mail, answer }');
-  for (const k of Object.keys(v)) if (k !== 'mail' && k !== 'answer') return bad(`mailed: unknown field ${k.slice(0, 40)}`);
-  if (typeof v.mail !== 'string' || !/^m_[0-9a-f]{32}$/.test(v.mail)) return bad('mailed.mail: the mail it was asked about');
-  if (v.answer !== 'same' && v.answer !== 'another') return bad('mailed.answer: same or another');
-  return { mail: v.mail, answer: v.answer };
+/** How many mails an entry may answer about: one question a mail, and no more mails than an entry has lines. */
+export const MAX_ANSWERS = 10;
+
+/**
+ * The answers to "Is this the invoice that came by mail on …?", sent with the entry again (`mailed`): one a mail
+ * (philobiblos#70), so an invoice holding several shipments' books is answered mail by mail.
+ */
+function answersOf(v: unknown): { mail: string; answer: 'same' | 'another' }[] {
+  if (!Array.isArray(v) || !v.length || v.length > MAX_ANSWERS) return bad(`mailed: 1 to ${MAX_ANSWERS} answers, [{ mail, answer }]`);
+  const seen = new Set<string>();
+  return v.map((a: unknown) => {
+    if (!isObject(a)) return bad('mailed: [{ mail, answer }]');
+    for (const k of Object.keys(a)) if (k !== 'mail' && k !== 'answer') return bad(`mailed: unknown field ${k.slice(0, 40)}`);
+    if (typeof a.mail !== 'string' || !/^m_[0-9a-f]{32}$/.test(a.mail)) return bad('mailed.mail: the mail it was asked about');
+    if (a.answer !== 'same' && a.answer !== 'another') return bad('mailed.answer: same or another');
+    if (seen.has(a.mail)) return bad('mailed: one answer a mail');
+    seen.add(a.mail);
+    return { mail: a.mail, answer: a.answer };
+  });
 }
 
 /**
@@ -429,15 +480,20 @@ function askedOf(m: MailedInvoice): MaybeMailed {
   const at = m.date ? Date.parse(m.date) : Number.NaN;
   const cameOn = m.day && DAY.test(m.day) ? m.day : `${(Number.isNaN(at) ? m.seenAt : new Date(at).toISOString()).slice(0, 10)}T00:00:00.000Z`;
   const more = m.overlap.rest.reduce((n, l) => n + l.qty, 0);
-  return { mail: mailItemId(m.key), cameOn, number: m.number, total: m.totalC, ...(more ? { more } : {}), ...(m.overlap.holds === 'part' ? { part: true as const } : {}) };
+  const unplaced = m.settles.reduce((n, x) => n + x.qty, 0);
+  const settles = m.settles.map((x) => ({ row: x.at + 1, title: safeField(x.title, []) }));
+  return { mail: mailItemId(m.key), cameOn, number: m.number, total: m.totalC, ...(more ? { more } : {}), ...(m.overlap.holds === 'part' ? { part: true as const } : {}), ...(unplaced ? { unplaced, settles } : {}) };
 }
 
 /** "Is this the invoice that came by mail on 16 November 2026?", as the entry overlaps the mail. */
 function question(a: MaybeMailed): string {
   const day = longDay(a.cameOn);
-  if (a.more) return `Does this invoice hold the one that came by mail on ${day}? Its ${a.more} other ${a.more === 1 ? 'copy counts' : 'copies count'} either way.`;
-  if (a.part) return `Is this invoice part of the one that came by mail on ${day}?`;
-  return `Is this the invoice that came by mail on ${day}?`;
+  // The mail's lines Philobiblos could not place that rows of this one may be (philobiblos#70), by the mail's own words:
+  // counted from this one either way.
+  const unplaced = a.settles?.length ? ` The mail named ${a.settles.length === 1 ? 'a line' : 'lines'} Philobiblos could not place: ${a.settles.map((x) => `row ${x.row} may be its ${x.title ? `“${x.title}”` : 'line with no title'}`).join(', ')}. ${a.settles.length === 1 ? 'That row counts' : 'Those rows count'} from this invoice either way.` : '';
+  if (a.more) return `Does this invoice hold the one that came by mail on ${day}? Its ${a.more} other ${a.more === 1 ? 'copy counts' : 'copies count'} either way.${unplaced}`;
+  if (a.part) return `Is this invoice part of the one that came by mail on ${day}?${unplaced}`;
+  return `Is this the invoice that came by mail on ${day}?${unplaced}`;
 }
 
 /** An invoice's price learnt for a book (book_offer, source invoice), or none. */
