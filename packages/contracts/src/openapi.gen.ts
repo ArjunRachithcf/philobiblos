@@ -368,6 +368,84 @@ export interface paths {
         patch: operations["editPerson"];
         trace?: never;
     };
+    "/people/{personId}/first-visit": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                personId: string;
+            };
+            cookie?: never;
+        };
+        /** The first visit (ADR 0011, philobiblos#34 slice 5): whether it is open, the person's themes and their starter list (an adult's, or a kid's age band's), named in the household's language (PHILOBIBLOS_LOCALE; English where a file leaves a name out). Your own, and a kid's (adults run it for kids); another adult's is 404, as an unknown person. */
+        get: operations["getFirstVisit"];
+        /** Closes the first visit (`open: false`: finished or skipped alike; a skipped one leaves an empty, working app) or opens it again (Settings). Your own, and a kid's; another adult's is 404. */
+        put: operations["setFirstVisit"];
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/people/{personId}/themes": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                personId: string;
+            };
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /** Picks a starter theme (`starter`: a key of the person's list, adults' or kids') or types one (`name`; a starter theme's name, in the household's language or English, is that theme). It counts at once and stays private to its owner (a kid's: to the household's adults): not in the shared vocabulary, never seen, merged or renamed by anyone else; it changes no score until scoring vectors weigh it. A theme they have already answers 200 as it is. At most 60 a person (409). Your own, and a kid's; another adult's is 404. The themes a person picked themselves are hidden while they are a kid (never in the kid's lists, their count or a lookup) and back when they are an adult again. */
+        post: operations["pickTheme"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/people/{personId}/themes/{themeId}": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                personId: string;
+                themeId: string;
+            };
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        post?: never;
+        /** Unpicks a theme. Your own, and a kid's; anyone else's is 404, as an unknown one. */
+        delete: operations["removeTheme"];
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/people/{personId}/read-books": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                personId: string;
+            };
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /** The first visit's read books (imports come with slice 6): a book by its title (and author or ISBN when known), the household's book of that name or a new one, marked read with no finished date; one read already is left as it is. Your own, and a kid's; another adult's is 404. */
+        post: operations["addReadBook"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/people/{personId}/invites": {
         parameters: {
             query?: never;
@@ -609,7 +687,7 @@ export interface paths {
             };
             cookie?: never;
         };
-        /** An adult's ideas (read books per layer, the best open candidate per layer) and the edges between ideas. Every adult may look; kids have an emotional map instead (404). */
+        /** An adult's ideas (read books per layer, the best open candidate per layer) and the edges between ideas. Every adult may look; kids have an emotional map instead (404). Your own brain also holds your themes (ADR 0011: `theme`, a gap with no books yet); nobody else's answer has them. */
         get: operations["getBrain"];
         put?: never;
         post?: never;
@@ -695,6 +773,23 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/ideas": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** The shared vocabulary of idea names (ADR 0005; merged ideas left out), and your own themes apart. Another person's themes are never in it: a picked or typed theme is not part of the vocabulary until its owner shares it (ADR 0011). */
+        get: operations["listIdeas"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/ideas/{ideaId}": {
         parameters: {
             query?: never;
@@ -710,7 +805,7 @@ export interface paths {
         delete?: never;
         options?: never;
         head?: never;
-        /** Rename an idea, or merge it into another (the household's shared vocabulary, ADR 0005): either name or mergeInto. Any adult may merge; a merge changes no book's rows (it decides nothing, private proposals stay their owner's) and is logged for an admin's undo. */
+        /** Rename an idea, or merge it into another (the household's shared vocabulary, ADR 0005): either name or mergeInto. Any adult may merge; a merge changes no book's rows (it decides nothing, private proposals stay their owner's) and is logged for an admin's undo. A person's own theme (ADR 0011) is renamed, or merged into another of their themes, by its owner only (an adult for a kid's); for anyone else it is 404, word for word as an unknown id, and no idea merges into it. */
         patch: operations["editIdea"];
         trace?: never;
     };
@@ -1298,6 +1393,8 @@ export interface components {
         Money: number;
         Me: {
             person?: components["schemas"]["Person"];
+            /** @description your first visit (ADR 0011) is open: not finished or skipped yet */
+            firstVisitOpen?: boolean;
             household?: components["schemas"]["Person"][];
             /** @enum {unknown} */
             mode?: "homerslab" | "standalone";
@@ -1555,6 +1652,28 @@ export interface components {
         };
         /** @enum {unknown} */
         Layer: "intro" | "core" | "deep" | "counterpoint";
+        Theme: {
+            id: string;
+            /** @description a starter theme's in the household's language; a typed one as typed */
+            name: string;
+            /** @description its key in the starter list; null: typed */
+            starter: string | null;
+        };
+        FirstVisit: {
+            person: components["schemas"]["Person"];
+            open: boolean;
+            /** @enum {unknown} */
+            audience: "adult" | "kids";
+            /** @description the language the names are in (the household's, or en) */
+            language: string;
+            themes: components["schemas"]["Theme"][];
+            /** @description an adult's list (about 30), or the kids' themes of the kid's age band (spec §7; all 14 without a birth year) */
+            starter: {
+                key: string;
+                name: string;
+                picked: boolean;
+            }[];
+        };
         IdeaRef: {
             id: string;
             name: string;
@@ -1600,6 +1719,8 @@ export interface components {
                 readCount: number;
                 unreadOwned: number;
                 isNew: boolean;
+                /** @description your own picked or typed theme (ADR 0011): private to you, no books yet; only in your own brain */
+                theme?: boolean;
                 focus?: components["schemas"]["Move"];
                 layers: {
                     [key: string]: {
@@ -3213,6 +3334,244 @@ export interface operations {
             };
         };
     };
+    getFirstVisit: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                personId: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description OK */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["FirstVisit"];
+                };
+            };
+            401: components["responses"]["Unauthorized"];
+            403: components["responses"]["Forbidden"];
+            /** @description No such person, or another adult */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Error"];
+                };
+            };
+        };
+    };
+    setFirstVisit: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                personId: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": {
+                    open: boolean;
+                };
+            };
+        };
+        responses: {
+            /** @description OK */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": {
+                        open: boolean;
+                    };
+                };
+            };
+            /** @description Bad request */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Error"];
+                };
+            };
+            401: components["responses"]["Unauthorized"];
+            403: components["responses"]["Forbidden"];
+            /** @description No such person, or another adult */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Error"];
+                };
+            };
+        };
+    };
+    pickTheme: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                personId: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": {
+                    starter?: string;
+                    /** @description at most 60 characters as sent, at least 1 once trimmed; one line, no control, bidi or default-ignorable characters */
+                    name?: string;
+                };
+            };
+        };
+        responses: {
+            /** @description Theirs already */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Theme"];
+                };
+            };
+            /** @description Picked */
+            201: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Theme"];
+                };
+            };
+            /** @description Bad request */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Error"];
+                };
+            };
+            401: components["responses"]["Unauthorized"];
+            403: components["responses"]["Forbidden"];
+            /** @description No such person, or another adult */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Error"];
+                };
+            };
+            /** @description At most 60 themes a person */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Error"];
+                };
+            };
+        };
+    };
+    removeTheme: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                personId: string;
+                themeId: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Removed */
+            204: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            401: components["responses"]["Unauthorized"];
+            403: components["responses"]["Forbidden"];
+            /** @description No such theme */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Error"];
+                };
+            };
+        };
+    };
+    addReadBook: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                personId: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": {
+                    /** @description at most 300 characters as sent, at least 1 once trimmed; one line, no control, bidi or default-ignorable characters */
+                    title: string;
+                    /** @description as the title */
+                    author?: string | null;
+                    isbn13?: string | null;
+                };
+            };
+        };
+        responses: {
+            /** @description Marked read */
+            201: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": {
+                        book: components["schemas"]["BookRef"];
+                        reading: components["schemas"]["Reading"];
+                    };
+                };
+            };
+            /** @description Bad request */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Error"];
+                };
+            };
+            401: components["responses"]["Unauthorized"];
+            403: components["responses"]["Forbidden"];
+            /** @description No such person, or another adult */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Error"];
+                };
+            };
+        };
+    };
     invitePerson: {
         parameters: {
             query?: never;
@@ -4113,6 +4472,32 @@ export interface operations {
             };
         };
     };
+    listIdeas: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description OK */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": {
+                        ideas: components["schemas"]["IdeaRef"][];
+                        /** @description your own themes only */
+                        themes: components["schemas"]["IdeaRef"][];
+                    };
+                };
+            };
+            401: components["responses"]["Unauthorized"];
+            403: components["responses"]["Forbidden"];
+        };
+    };
     editIdea: {
         parameters: {
             query?: never;
@@ -4154,7 +4539,7 @@ export interface operations {
             };
             401: components["responses"]["Unauthorized"];
             403: components["responses"]["Forbidden"];
-            /** @description No such idea */
+            /** @description No such idea (or another person's theme) */
             404: {
                 headers: {
                     [name: string]: unknown;

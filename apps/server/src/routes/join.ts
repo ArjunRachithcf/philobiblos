@@ -31,6 +31,7 @@ import * as t from '../db/schema';
 import { requireAdmin, requireFreshSignIn } from '../auth/hook';
 import { requestSession, startSession } from '../auth/cookie';
 import { anyPerson } from '../household/waiting';
+import { plainName } from '../household/names';
 import { passkeyLabel, passkeyRow, type Challenges, type WebAuthn } from '../auth/webauthn';
 import { JOIN_LINK, JoinLinkError, RULE_ROLE, checkLink, createJoinLink, linkNetworks, listJoinLinks, presentedHash, revokeJoinLink, rulesView, spendUse, type LinkRules } from '../household/join-links';
 import { NETWORKS, NO_SURROUNDINGS, homeNetworks, isHop, parseCidr, proposeNetwork, rangeProblem, setHomeNetworks, surroundingsWarning, type Cidr, type Surroundings } from '../net/networks';
@@ -65,12 +66,8 @@ export const WRONG_CODE = { error: 'That code is not right, or it expired. Ask f
 
 /** A name as a person gives it: 1 to 60 characters, no control characters; null otherwise. */
 export function joinName(v: unknown): string | null {
-  if (typeof v !== 'string') return null;
-  // Control characters, line separators and default-ignorable ones (bidi controls, zero-width, joiners, variation
-  // selectors, tags): a name an admin reads must look like what it is.
-  if (/[\p{Cc}\p{Default_Ignorable_Code_Point}\u2028\u2029]/u.test(v)) return null;
-  const name = v.normalize('NFC').trim();
-  return name.length >= 1 && name.length <= 60 ? name : null;
+  // No control, bidi or default-ignorable characters (household/names.ts): a name an admin reads must look like what it is.
+  return plainName(v, 60);
 }
 
 export interface JoinOptions { joined?: () => void; floorMs?: number; surroundings?: Surroundings; linkKeys?: number; mail?: CodeMail }

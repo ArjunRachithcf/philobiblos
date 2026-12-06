@@ -46,6 +46,8 @@ beforeAll(async () => {
   // A home network and a join link of Alex's (ADR 0011), for the join links' routes.
   db0.insert(t.homeNetwork).values({ cidr: '192.0.2.0/24', addedBy: 'p_alex', addedAt: new Date().toISOString() }).run();
   db0.insert(t.joinLink).values({ id: 'jl_contract', tokenHash: 'contract', createdBy: 'p_alex', createdAt: new Date().toISOString(), expiresAt: new Date(Date.now() + 86_400_000).toISOString() }).run();
+  // A theme of Alex's (ADR 0011, slice 5), for DELETE /people/{personId}/themes/{themeId}.
+  db0.insert(t.theme).values({ id: 'th_contract', personId: 'p_alex', key: 't:sea shanties', name: 'Sea shanties', pickedBy: 'p_alex', pickedAt: new Date().toISOString() }).run();
   admin = sessionCookie(db0, 'p_alex');
   adult = sessionCookie(db0, 'p_sam');
   kid = sessionCookie(db0, 'p_kid1');

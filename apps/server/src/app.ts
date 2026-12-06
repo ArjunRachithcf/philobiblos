@@ -12,6 +12,7 @@ import type { Db } from './db/open';
 import { authRoutes } from './routes/auth';
 import { monthRoutes } from './routes/month';
 import { backlogRoutes } from './routes/backlog';
+import { themeRoutes } from './routes/themes';
 import { knowledgeRoutes } from './routes/knowledge';
 import { libraryRoutes } from './routes/library';
 import { peopleRoutes } from './routes/people';
@@ -138,7 +139,8 @@ export async function buildApp(cfg: Config, db: Db, opts: AppOptions = {}): Prom
     await monthRoutes(api, cfg, db, connectors);
     await connectorRoutes(api, cfg, db, connectors);
     await mailRoutes(api, mailOAuth);
-    await knowledgeRoutes(api, db);
+    await knowledgeRoutes(api, cfg, db);
+    await themeRoutes(api, cfg, db);
     await stubRoutes(api, cfg);
     await inboxRoutes(api, cfg, db, shares);
     await pushRoutes(api, cfg, db, push);

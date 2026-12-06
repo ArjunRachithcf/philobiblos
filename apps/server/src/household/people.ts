@@ -1,6 +1,6 @@
 // The household (ADR 0001): people, their roles and, for kids, birth years. Standalone keeps them here; under
 // HomersLab they arrive with each request from the proxy (identity.ts) and are kept in step.
-import { and, count, eq, isNull, ne } from 'drizzle-orm';
+import { and, count, eq, inArray, isNull, ne } from 'drizzle-orm';
 import { ulid } from 'ulid';
 import type { components } from '@philobiblos/contracts/openapi';
 import type { Db } from '../db/open';
@@ -120,6 +120,7 @@ export function editPerson(db: Db, id: string, patch: Partial<PersonInput>): Per
     }).where(eq(t.person.id, id)).run();
     // Kids never sign in: becoming one ends every session and removes every passkey and device.
     if (role === 'kid' && p.role !== 'kid') becameKid(tx as unknown as Db, id);
+    if (role !== 'kid' && p.role === 'kid') becameAdult(tx as unknown as Db, id);
     if (role !== 'admin' && p.role === 'admin') {
       revokeInvitesBy(tx as unknown as Db, id);
       revokeJoinLinksBy(tx as unknown as Db, id); // and their join links, as revoked: the people who came with them are declined
@@ -130,13 +131,30 @@ export function editPerson(db: Db, id: string, patch: Partial<PersonInput>): Per
 
 /**
  * Kids never sign in: becoming one ends every session and removes every passkey, link and device (here and under
- * HomersLab, household/waiting.ts). Nor do they get notifications (push/push.ts checks the role at each send too).
+ * HomersLab, household/waiting.ts), and hides the themes they picked themselves, which a kid's adults would otherwise see
+ * (becameAdult shows them again). Nor do they get
+ * notifications (push/push.ts checks the role at each send too).
  */
 export function becameKid(db: Db, id: string): void {
   db.delete(t.session).where(eq(t.session.personId, id)).run();
   db.delete(t.passkey).where(eq(t.passkey.personId, id)).run();
   db.delete(t.invite).where(eq(t.invite.personId, id)).run();
   db.delete(t.pushSubscription).where(eq(t.pushSubscription.personId, id)).run();
+  // The themes they picked themselves were private to them (knowledge/themes.ts), and a kid's are every adult's to see:
+  // hidden while they are a kid, never deleted; becameAdult shows them again.
+  db.update(t.theme).set({ hidden: 1 }).where(and(eq(t.theme.personId, id), eq(t.theme.pickedBy, id), eq(t.theme.hidden, 0))).run();
+}
+
+/**
+ * A kid who is an adult again: the themes they picked themselves before are theirs again. One the kid's adults picked
+ * meanwhile under the same key gives way to theirs (the same theme: their own row is kept); the adults' other picks stay.
+ * This may leave them over the 60-theme cap (their own and the adults' together): nothing is lost, and picking more is
+ * refused until they are under it again.
+ */
+export function becameAdult(db: Db, id: string): void {
+  const hidden = db.select({ key: t.theme.key }).from(t.theme).where(and(eq(t.theme.personId, id), eq(t.theme.hidden, 1))).all().map((r) => r.key);
+  if (hidden.length) db.delete(t.theme).where(and(eq(t.theme.personId, id), eq(t.theme.hidden, 0), inArray(t.theme.key, hidden))).run();
+  db.update(t.theme).set({ hidden: 0 }).where(and(eq(t.theme.personId, id), eq(t.theme.hidden, 1))).run();
 }
 
 /** An admin's open invites, gone when the admin is removed or stops being one. */

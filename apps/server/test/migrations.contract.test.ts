@@ -12,6 +12,9 @@ import { drizzle } from 'drizzle-orm/better-sqlite3';
 import { migrate } from 'drizzle-orm/better-sqlite3/migrator';
 import { openDb } from '../src/db/open';
 import * as schema from '../src/db/schema';
+import type { Db } from '../src/db/open';
+import { approve } from '../src/household/waiting';
+import { firstVisitOpen } from '../src/knowledge/themes';
 
 const contractSql = readFileSync(new URL('../../../contracts/schema.sql', import.meta.url), 'utf8');
 
@@ -137,9 +140,29 @@ describe('upgrades', () => {
       { id: 'p_alex', name: 'Alex', role: 'admin', handle: null }, { id: 'p_kid1', name: 'Kid 1', role: 'kid', handle: null },
     ]);
     expect(client.prepare('SELECT person_id, book_id, status FROM reading').all()).toEqual([{ person_id: 'p_alex', book_id: 'b_tide', status: 'reading' }]);
+    // Everyone from before slice 5 has had their first visit (philobiblos#34): it opens only for people who come after.
+    expect(client.prepare('SELECT id FROM person WHERE first_visit_at IS NULL').all()).toEqual([]);
     // M0's token shape can never sign in again: 0008 revokes it (it is neither live nor counted).
     expect(client.prepare('SELECT id, revoked_at IS NOT NULL AS revoked FROM share_token').all()).toEqual([{ id: 'st1', revoked: 1 }]);
     expect(client.pragma('foreign_key_check')).toEqual([]);
+  });
+
+  it('0028 marks only members as past their first visit: someone waiting then is approved later and gets one (philobiblos#34 slice 5)', () => {
+    const dir = join(mkdtempSync(join(tmpdir(), 'philobiblos-mig-')), 'drizzle');
+    cpSync(drizzleDir, dir, { recursive: true });
+    const journal = JSON.parse(readFileSync(join(dir, 'meta/_journal.json'), 'utf8')) as { entries: { tag: string }[] };
+    const before = journal.entries.findIndex((e) => e.tag === '0028_themes_first_visit');
+    expect(before).toBeGreaterThan(0);
+    writeFileSync(join(dir, 'meta/_journal.json'), JSON.stringify({ ...journal, entries: journal.entries.slice(0, before) }));
+    const client = new Database(':memory:');
+    client.pragma('foreign_keys = ON');
+    const db = drizzle(client, { schema });
+    migrate(db, { migrationsFolder: dir });
+    client.prepare(`INSERT INTO person (id, name, role, handle, state, arrived_at) VALUES ('p_alex', 'Alex', 'admin', 'alex', 'active', NULL), ('p_wait', 'Someone', 'adult', NULL, 'waiting', ?)`).run(new Date().toISOString());
+    migrate(db, { migrationsFolder: drizzleDir });
+    expect(client.prepare('SELECT id, first_visit_at IS NOT NULL AS done FROM person ORDER BY id').all()).toEqual([{ id: 'p_alex', done: 1 }, { id: 'p_wait', done: 0 }]);
+    const p = approve(db as unknown as Db, 'p_wait', 'adult');
+    expect(firstVisitOpen(p)).toBe(true);
   });
 
   it('a household from before M4 keeps its amounts\' meaning: its settings say the currency they were in (philobiblos#27)', () => {

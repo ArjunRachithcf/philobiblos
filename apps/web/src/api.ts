@@ -23,6 +23,9 @@ export type Share = components['schemas']['Share'];
 export type ShareToken = components['schemas']['ShareToken'];
 export type Connector = components['schemas']['Connector'];
 export type MailSettings = components['schemas']['MailSettings'];
+export type FirstVisit = components['schemas']['FirstVisit'];
+export type Theme = components['schemas']['Theme'];
+export type BookRef = components['schemas']['BookRef'];
 
 export class ApiError extends Error {
   /** `body`: the server's answer, for a refusal that carries more than its message (a 409 that asks, say). */

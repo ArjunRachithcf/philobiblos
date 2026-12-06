@@ -20,7 +20,8 @@ CREATE TABLE person (
   seen_at       TEXT,                     -- HomersLab: when the edge last sent them (to the hour); `join` pushes stop for an admin it no longer sends
   admitted_link TEXT,                     -- slice 3: the join link whose rules let them in (kept after it goes)
   admitted_by   TEXT,                     -- slice 3: the admin who made that link (kept after they go)
-  admitted_domain TEXT                    -- slice 4a: the mail domain that matched (never the address)
+  admitted_domain TEXT,                   -- slice 4a: the mail domain that matched (never the address)
+  first_visit_at TEXT                     -- slice 5: when they finished or skipped their first visit; NULL: it opens for them
 );
 CREATE UNIQUE INDEX person_handle ON person(handle);
 
@@ -259,6 +260,20 @@ CREATE TABLE redundancy (                  -- c repeats r (e.g. a summary of a b
   book_id TEXT NOT NULL REFERENCES book(id), repeats_book TEXT NOT NULL REFERENCES book(id),
   reason TEXT NOT NULL, state TEXT NOT NULL DEFAULT 'proposed', PRIMARY KEY (book_id, repeats_book)
 );
+
+CREATE TABLE theme (                       -- a person's picked or typed theme (ADR 0011, philobiblos#34 slice 5): private to its owner
+  id         TEXT PRIMARY KEY NOT NULL,      -- (a kid's to the household's adults); never in the shared vocabulary (idea)
+  person_id  TEXT NOT NULL REFERENCES person(id) ON DELETE CASCADE,
+  key        TEXT NOT NULL,                  -- 's:<starter key>' or 't:<the typed name, case-folded>': one of each a person
+  starter    TEXT,                           -- the starter list's key (locales/themes/); NULL: typed
+  name       TEXT,                           -- typed: its name; NULL: a starter theme, named in the household's language
+  picked_by  TEXT REFERENCES person(id) ON DELETE SET NULL, -- who picked it: the person, or an adult for a kid
+  picked_at  TEXT NOT NULL,
+  hidden     INTEGER NOT NULL DEFAULT 0,     -- 1: one they picked themselves, hidden while they are a kid; back when an adult again
+  CHECK ((starter IS NULL) <> (name IS NULL)),
+  CHECK (hidden IN (0, 1))
+);
+CREATE UNIQUE INDEX theme_person_key ON theme(person_id, key, hidden);
 
 CREATE TABLE book_theme (                  -- kids
   book_id TEXT NOT NULL REFERENCES book(id) ON DELETE CASCADE,

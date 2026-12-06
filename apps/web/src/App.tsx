@@ -1,7 +1,7 @@
 // Philobiblos's web app: sign-in, the one-time links and join links, the household, this month, the inbox and phone share, the brain and its proposals,
 // the library, the backlog and the budget. A screen never calls the network
 // beyond Philobiblos's own API (ADR 0003).
-import { useCallback, useEffect, useState } from 'react';
+import { useCallback, useEffect, useRef, useState } from 'react';
 import { api, message, type AuthSession, type Me } from './api';
 import { Enrol, takeToken } from './pages/Enrol';
 import { Join } from './pages/Join';
@@ -18,6 +18,7 @@ import { Inbox } from './pages/Inbox';
 import { Share } from './pages/Share';
 import { SignIn } from './pages/SignIn';
 import { Waiting } from './pages/Waiting';
+import { FirstVisit } from './pages/FirstVisit';
 import { Notice } from './ui';
 import { MoneyContext } from './money';
 
@@ -32,9 +33,11 @@ export function App() {
   const [me, setMe] = useState<Me | null>(null);
   const [error, setError] = useState<string | null>(null);
 
-  const go = useCallback((to: string) => { history.pushState(null, '', to); setRoute(to); }, []);
+  // The query (the first visit's `?for=` a kid) is kept apart from the route.
+  const [search, setSearch] = useState(() => location.search);
+  const go = useCallback((to: string) => { history.pushState(null, '', to); setRoute(path()); setSearch(location.search); }, []);
   useEffect(() => {
-    const pop = () => setRoute(path());
+    const pop = () => { setRoute(path()); setSearch(location.search); };
     addEventListener('popstate', pop);
     return () => removeEventListener('popstate', pop);
   }, []);
@@ -46,6 +49,13 @@ export function App() {
   useEffect(() => {
     if (session?.signedIn && !session.waiting) loadMe().catch((e) => setError(message(e)));
   }, [session, loadMe]);
+  // A first visit still open (ADR 0011) is shown once on the way in, at the household; skipping it closes it for good.
+  const offered = useRef(false);
+  useEffect(() => {
+    if (!me?.firstVisitOpen || offered.current || (route !== '/' && route !== '/household')) return;
+    offered.current = true;
+    go('/welcome');
+  }, [me, route, go]);
 
   const signedIn = (s: AuthSession) => { setSession(s); go('/household'); };
   const signOut = async () => {
@@ -89,7 +99,8 @@ export function App() {
           : route === '/proposals' ? <Proposals />
           : route === '/library' ? <Library me={me} />
           : route === '/backlog' ? <Backlog me={me} />
-          : route === '/settings' ? <Settings me={me} reload={loadMe} />
+          : route === '/settings' ? <Settings me={me} reload={loadMe} go={go} />
+          : route === '/welcome' ? <FirstVisit key={search} me={me} forId={new URLSearchParams(search).get('for')} go={go} reload={loadMe} />
           : route === '/inbox' ? <Inbox me={me} go={go} />
           : route === '/share' ? <Share go={go} />
           : <Household me={me} reload={loadMe} />}

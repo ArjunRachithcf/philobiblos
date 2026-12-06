@@ -15,7 +15,7 @@ import { asTyped, budgetPatch, moneyPatch, unit, useMoney, wholeUnits } from '..
 /** The most digits a whole amount may have (packages/contracts money.ts AMOUNT_CEILING_C: 10,000,000,000). */
 const WHOLE_DIGITS = 11;
 
-export function Settings({ me, reload }: { me: Me; reload: () => Promise<void> }) {
+export function Settings({ me, reload, go }: { me: Me; reload: () => Promise<void>; go: (to: string) => void }) {
   const id = useId();
   const admin = me.person?.role === 'admin';
   const { currency, format } = useMoney();
@@ -90,6 +90,7 @@ export function Settings({ me, reload }: { me: Me; reload: () => Promise<void> }
         <Notifications admin={admin} />
         <AiSettings admin={admin} />
         <ShareTokens />
+        <FirstVisitAgain me={me} go={go} />
       </div>
     </>
   );
@@ -329,6 +330,27 @@ function MonthlyRefresh({ admin }: { admin: boolean }) {
           ) : <p className="footnote">On day {cycle.day} at {cycle.time} ({cycle.timezone}). An admin of the household changes it.</p>}
         </>
       )}
+    </section>
+  );
+}
+
+/**
+ * The first visit again (ADR 0011): your own themes and read books, and each kid's, whom the household's adults run it
+ * for. Opening it changes nothing until something is picked; leaving it closes it again.
+ */
+function FirstVisitAgain({ me, go }: { me: Me; go: (to: string) => void }) {
+  const id = useId();
+  const kids = (me.household ?? []).filter((p) => p.role === 'kid');
+  return (
+    <section className="card stack" aria-labelledby={`${id}-h`}>
+      <div>
+        <h2 className="card-title" id={`${id}-h`}>Themes and read books</h2>
+        <p className="footnote">The first visit again: themes you would like to read about (only you see them), then books you have read.{kids.length ? ' Adults pick them for the kids.' : ''}</p>
+      </div>
+      <div className="btn-row">
+        <button type="button" className="btn" onClick={() => go('/welcome')}>Your themes and books</button>
+        {kids.map((k) => <button key={k.id} type="button" className="btn" onClick={() => go(`/welcome?for=${encodeURIComponent(k.id)}`)}>For {k.name}</button>)}
+      </div>
     </section>
   );
 }
