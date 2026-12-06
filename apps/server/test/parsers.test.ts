@@ -140,6 +140,15 @@ describe('the shop\'s order mails and invoices', () => {
     // A number that is not one run of 4 to 11 digits (spaced, or very long) fails closed, never "other" (round 2).
     expect(classify('x@quillmere.example', 'Ihre Quillmere-Rechnung Nr. 1234 5678')).toEqual({ kind: 'number_unreadable', expected: 'invoice' });
     expect(classify('x@quillmere.example', `Wir bearbeiten Ihre Bestellung (${'9'.repeat(41)})`)).toEqual({ kind: 'number_unreadable', expected: 'click_collect' });
+    // Dashed, any dash (philobiblos#15): fails closed too. A zero-width character in or after it is folded away first.
+    for (const n of ['1234-5678', '1234\u20135678', '1234 - 5678', '99001122-']) {
+      expect(classify('x@quillmere.example', `Ihre Quillmere-Rechnung Nr. ${n}`), n).toEqual({ kind: 'number_unreadable', expected: 'invoice' });
+    }
+    expect(classify('x@quillmere.example', 'Ihre Quillmere Bestellung (4400-123)')).toEqual({ kind: 'number_unreadable', expected: 'online_order' });
+    expect(classify('x@quillmere.example', 'Ihre Quillmere-Rechnung Nr. 99001122\u200b')).toEqual({ kind: 'invoice', number: '99001122' });
+    expect(classify('x@quillmere.example', 'Ihre Quillmere-Rechnung Nr. 9900\u200b1122')).toEqual({ kind: 'invoice', number: '99001122' });
+    // Another word after the number is another subject: "other", as before.
+    expect(classify('x@quillmere.example', 'Ihre Quillmere-Rechnung Nr. 99001122 storniert')).toEqual({ kind: 'other' });
   });
 
   it('click & collect and online orders: one line per article; non-books skipped', () => {
@@ -149,6 +158,12 @@ describe('the shop\'s order mails and invoices', () => {
       { title: 'Value Beyond Price', author: 'Mira Okafor', ean: null, qty: 2, priceC: 1890 },
     ] });
     expect(parseShop('online_order', '4400123', 'Kalender Wall Calendar von Someone | Fr. 12.00', [])).toMatchObject({ kind: 'unknown_layout', reason: 'no articles' });
+    // A book kind whose EAN is no ISBN (a Tonie sold as "Buch") is a line that is no book (philobiblos#15).
+    expect(parseShop('online_order', '4400125', 'Buch Story Box Figure von Toyworks EAN: 4001234567890 | Fr. 16.90\nBuch The Quiet Hedgehog EAN: 9790000000018 | Fr. 9.90', [])).toMatchObject({ lines: [
+      { title: 'Story Box Figure', ean: null, notBook: true }, // flagged from the raw digits; safeField keeps no EAN that is no ISBN
+      { title: 'The Quiet Hedgehog', ean: '9790000000018' },
+    ] });
+    expect((parseShop('online_order', '4400125', 'Buch The Quiet Hedgehog EAN: 9790000000018 | Fr. 9.90', []) as { lines: object[] }).lines[0]).not.toHaveProperty('notBook');
   });
 
   it('an article of a kind Philobiblos does not know, or an amount it cannot place: fails closed', () => {
