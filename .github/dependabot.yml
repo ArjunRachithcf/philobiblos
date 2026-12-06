@@ -1,0 +1,11 @@
+# tldts carries the public suffix list that relaxed DKIM alignment reads (apps/server/src/net/domains.ts). It is pinned
+# exactly, so the list only changes through a reviewed pull request: this one, weekly (philobiblos#72).
+version: 2
+updates:
+  - package-ecosystem: npm
+    directory: /
+    schedule:
+      interval: weekly
+    allow:
+      - dependency-name: tldts
+    open-pull-requests-limit: 1

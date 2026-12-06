@@ -219,7 +219,10 @@ A connector is **data only**, and it cannot loosen a rule of the core:
 - **Markup only as data.** `markup` and `kind: jsonld` read schema.org JSON-LD blocks (at most 8, 256 K characters
   each, 500 nodes in all; beyond a limit, none of it counts); only real `<script>` tags outside HTML comments; a block
   under another vocabulary is no markup, and no link in one is followed.
-- **Aligned signers.** A signing domain in `dkim_domains` shares its organizational domain with one of `domains`.
+- **Aligned signers.** A signing domain in `dkim_domains` shares its organizational domain with one of `domains`: the
+  registrable name by the Public Suffix List, its private part too (two names under `github.io` or `co.uk` are two
+  organizations). The list is the one in the `tldts` package, pinned exactly and updated by a reviewed pull request; a
+  U-label and its A-label are one name, nothing else IDNA would map is.
 - **Bounded.** At most 32 words in a list, 60 characters a word, 8 domains, 16 subjects.
 
 A file that breaks any of these is listed in Settings with its reason and can never be enabled. Every mail still goes

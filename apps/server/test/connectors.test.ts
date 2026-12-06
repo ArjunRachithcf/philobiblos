@@ -161,17 +161,20 @@ describe('a connector is data, read strictly', () => {
     expect(reg.all.map((c) => [c.id, c.problem])).toEqual([['gone', expect.stringMatching(/cannot be read/)], ['lindenhof', null]]);
   });
 
-  it('the loader does not load the mail verifier: domain alignment is a shared module (philobiblos#38)', () => {
+  it('the loader does not load the mail verifier, nor mailauth: domain alignment is a shared module (philobiblos#38, #72)', () => {
     // Every module the loader loads, followed through its own imports (philobiblos#72): none is under src/mail/, however
     // its path is written ('../connectors/../mail/verify' too). A type-only import is erased; any other reference (an
-    // import, an export from, a dynamic import, in any quotes) loads the module. Packages are not followed.
+    // import, an export from, a dynamic import, in any quotes) loads the module. Packages are not followed, but every
+    // package any of them names is listed: mailauth (any of its files, lib/tools.js too) is not one of them.
     const src = fileURLToPath(new URL('../src/', import.meta.url));
     const seen = new Set<string>();
+    const packages = new Set<string>();
     const walk = (file: string) => {
       if (seen.has(file)) return;
       seen.add(file);
       const source = readFileSync(file, 'utf8').replace(/^import type [^;]*;$/gm, '').replace(/^export type \{[^}]*\} from [^;]*;$/gm, '');
-      for (const m of source.matchAll(/(?:\bfrom\s*|\bimport\s*\(\s*|^\s*import\s*)(['"`])(\.{1,2}\/[^'"`]*)\1/gm)) {
+      for (const m of source.matchAll(/(?:\bfrom\s*|\bimport\s*\(\s*|\brequire\s*\(\s*|^\s*import\s*)(['"`])([^'"`]+)\1/gm)) {
+        if (!m[2]!.startsWith('.')) { packages.add(m[2]!); continue; }
         const to = resolvePath(dirname(file), m[2]!);
         const ts = [to, `${to}.ts`, join(to, 'index.ts')].find((c) => existsSync(c) && statSync(c).isFile());
         expect(ts, `${relative(src, file)} imports ${m[2]}`).toBeDefined();
@@ -182,12 +185,50 @@ describe('a connector is data, read strictly', () => {
     const loaded = [...seen].map((f) => relative(src, f));
     expect(loaded).toContain('net/domains.ts');
     expect(loaded.filter((f) => f.startsWith('mail/'))).toEqual([]);
-    expect(relaxedAligned('mail.quillmere.example', 'quillmere.example')).toBe(true);
-    expect(relaxedAligned('Mail.Quillmere.Example', 'quillmere.example')).toBe(true);
-    expect(relaxedAligned('quillmere.example.evil.example', 'quillmere.example')).toBe(false);
-    // The public suffix list's private domains count: two customers of one hosting service are two organizations.
-    expect(relaxedAligned('evil.github.io', 'shop.github.io')).toBe(false);
-    expect(relaxedAligned('', 'quillmere.example')).toBe(false);
+    expect([...packages].filter((p) => /^mailauth(\/|$)/.test(p))).toEqual([]);
+    expect(packages).toContain('tldts');
+  });
+});
+
+describe('relaxed alignment: the public suffix list from tldts (philobiblos#72)', () => {
+  it.each([
+    // [signing domain, mail domain, aligned]
+    ['a subdomain', 'mail.quillmere.example', 'quillmere.example', true],
+    ['two subdomains of one organization', 'mail.quillmere.example', 'news.quillmere.example', true],
+    ['in capitals, and with the root dot', 'Mail.Quillmere.Example.', 'quillmere.example', true],
+    ['a parent domain under another', 'quillmere.example.evil.example', 'quillmere.example', false],
+    ['the same name in two top-level domains', 'quillmere.ch', 'quillmere.example', false],
+    // Public suffixes of more than one label: under co.uk, every registrable name is its own organization.
+    ['two names under co.uk', 'quillmere.co.uk', 'evil.co.uk', false],
+    ['subdomains of one name under co.uk', 'mail.quillmere.co.uk', 'news.quillmere.co.uk', true],
+    ['a public suffix of three labels (kyoto.jp\'s city)', 'mail.quillmere.ide.kyoto.jp', 'quillmere.ide.kyoto.jp', true],
+    ['two names under a public suffix of three labels', 'quillmere.ide.kyoto.jp', 'evil.ide.kyoto.jp', false],
+    // The list's private domains count: two customers of one hosting service are two organizations.
+    ['two customers of github.io', 'evil.github.io', 'shop.github.io', false],
+    ['two names under a wildcard rule (*.kawasaki.jp)', 'mail.quillmere.ward.kawasaki.jp', 'evil.ward.kawasaki.jp', false],
+    ['under a wildcard rule\'s exception (!city.kawasaki.jp)', 'mail.city.kawasaki.jp', 'city.kawasaki.jp', true],
+    // IDN: U-labels and their A-labels are one name (NFC, lower case); nothing else IDNA maps is.
+    ['a U-label and its A-label', 'mail.bücherstube.example', 'xn--bcherstube-9db.example', true],
+    ['a U-label in capitals', 'MAIL.BÜCHERSTUBE.example', 'bücherstube.example', true],
+    ['a decomposed U-label (NFD) and the composed one', 'mail.bu\u0308cherstube.example', 'bücherstube.example', true],
+    ['an IDN public suffix (.рф)', 'mail.книжная.рф', 'книжная.рф', true],
+    ['two names under an IDN public suffix', 'книжная.рф', 'другая.рф', false],
+    ['a fullwidth letter (IDNA would map it)', 'ｑuillmere.example', 'quillmere.example', false],
+    ['a look-alike Cyrillic letter', 'quillmerе.example', 'quillmere.example', false],
+    // Not host names: never aligned, not even with themselves.
+    ['an empty name', '', 'quillmere.example', false],
+    ['an empty label', 'mail..quillmere.example', 'quillmere.example', false],
+    ['a percent escape', 'quillm%65re.example', 'quillmere.example', false],
+    ['a URL', 'quillmere.example/x.evil.example', 'quillmere.example', false],
+    ['an address', 'shop@quillmere.example', 'quillmere.example', false],
+    ['a space inside', 'quill mere.example', 'quill mere.example', false],
+  ])('%s', (_n, a, b, aligned) => {
+    expect(relaxedAligned(a, b)).toBe(aligned);
+    expect(relaxedAligned(b, a)).toBe(aligned);
+  });
+  it('a public suffix is its own organization, aligned only with itself', () => {
+    expect(relaxedAligned('co.uk', 'co.uk')).toBe(true);
+    expect(relaxedAligned('co.uk', 'quillmere.co.uk')).toBe(false);
   });
 });
 
