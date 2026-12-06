@@ -37,7 +37,7 @@ import { actsFor, getPerson, household, view } from '../household/people';
 import { DAY, longDay } from '../inbox/inbox';
 import { invoiceOrders, keys, mailItemId, mailsOfEntry, matchBook, maybeMailed, orderBooks, quoteOrder, receive, type BookKey, type Delivered, type MailedInvoice, type Shared, type Tx } from '../mail/effects';
 import { safeField } from '../mail/read';
-import { norm } from '../seed/import';
+import { bookKey, titleKey } from '../books/keys';
 import { CsvError, parseCsv } from './csv';
 import { unguardCell } from './list';
 
@@ -218,8 +218,8 @@ function checkDate(v: unknown, now: Date): string {
 
 /** How many books a row's title names (by matchBook's own rule: its author, if given; never a book with another ISBN). */
 function titleNames(books: BookKey[], g: Given): number {
-  const title = norm(g.title ?? '');
-  const same = books.filter((b) => norm(b.title) === title && !(g.isbn && b.isbn13 && b.isbn13 !== g.isbn));
+  const title = titleKey(g.title ?? '');
+  const same = books.filter((b) => titleKey(b.title) === title && !(g.isbn && b.isbn13 && b.isbn13 !== g.isbn));
   return g.author ? same.filter((b) => matchBook([b], { ean: null, title: g.title, author: g.author }) === b.id).length : same.length;
 }
 
@@ -351,7 +351,7 @@ export function recordEntry(db: Db, me: string, body: unknown, now = new Date(),
             // matchBook's null is none or several: several is refused, never a book more beside them.
             if (titleNames(books, g) > 1) throw new EntryError(400, `row ${g.row}: its title names several books: add the author or the ISBN`);
             id = ulid();
-            tx.insert(t.book).values({ id, title: g.title, authorsJson: JSON.stringify(g.author ? [g.author] : []), isbn13: g.isbn, audience: person?.role === 'kid' ? 'kids' : 'adult', normKey: `${norm(g.title)}|${norm(g.author ?? '')}`, createdAt: iso }).run();
+            tx.insert(t.book).values({ id, title: g.title, authorsJson: JSON.stringify(g.author ? [g.author] : []), isbn13: g.isbn, audience: person?.role === 'kid' ? 'kids' : 'adult', normKey: bookKey(g.title, g.author), createdAt: iso }).run();
             books.push({ id, title: g.title, authors: g.author ? [g.author] : [], isbn13: g.isbn });
             added.add(id);
           }

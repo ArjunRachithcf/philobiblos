@@ -23,7 +23,7 @@ import { actsFor, getPerson, household, view } from '../household/people';
 import { waitingSummary } from '../household/waiting';
 import { entryLeft, invoiceLines, invoiceOrders, mailEntries, mailItemId, mailLeft, matchBook, maybeTyped, overlap, receive, type Part } from '../mail/effects';
 import { MONTHS } from '../month/order-mail';
-import { norm } from '../seed/import';
+import { bookKey } from '../books/keys';
 import { foundBooks, keptFiles, ownShare, shareAiNote, type ShareRow } from '../shares/shares';
 import { validateAiOutput, type SuggestNextOut } from '@philobiblos/contracts';
 import { ImportError, addImportRow, importItem, importItemId, unmatchedRows } from '../books/imports';
@@ -416,7 +416,7 @@ function findOrCreateBook(tx: Tx, b: { title: string; author: string | null; isb
   const found = matchBook(books, { ean: b.isbn, title: b.title, author: b.author });
   if (found) return found;
   const id = ulid();
-  tx.insert(t.book).values({ id, title: b.title, authorsJson: JSON.stringify(b.author ? [b.author] : []), isbn13: b.isbn, audience: b.audience, normKey: `${norm(b.title)}|${norm(b.author ?? '')}`, createdAt: iso }).run();
+  tx.insert(t.book).values({ id, title: b.title, authorsJson: JSON.stringify(b.author ? [b.author] : []), isbn13: b.isbn, audience: b.audience, normKey: bookKey(b.title, b.author), createdAt: iso }).run();
   return id;
 }
 

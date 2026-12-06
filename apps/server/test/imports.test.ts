@@ -16,7 +16,8 @@ import { IMPORT_LIMITS, finishedDay, isbnCell, parseImportCsv, parsePasted } fro
 import { identify } from '../src/books/openlibrary';
 import { usefulSubjects } from '../src/books/imports';
 import { checkDigit13 } from '../src/books/isbn';
-import { refreshMetadata } from '../src/jobs/books';
+import { refreshCovers, refreshMetadata } from '../src/jobs/books';
+import { bookKey, sameAuthor, titleKey } from '../src/books/keys';
 import { EgressError, egressRules, type Egress, type Want } from '../src/net/egress';
 import { csvCell } from '../src/orders/list';
 import { ORIGIN, TEST_SEALING_KEY, fakeWebAuthn, household, nowherePush, sessionCookie } from './helpers';
@@ -100,6 +101,11 @@ describe('reading the files (books/import-file.ts)', () => {
     expect(() => parsePasted('\n \n')).toThrow(/no ISBNs or titles/);
     expect(() => parsePasted(Array.from({ length: IMPORT_LIMITS.pastedLines + 1 }, (_, i) => `Title ${i}`).join('\n'))).toThrow(/at most 1000 lines/);
     expect(() => parsePasted('x'.repeat(IMPORT_LIMITS.pastedChars + 1))).toThrow(/at most 200000 characters/);
+  });
+
+  it('Goodreads\' ="…" is read through in its ISBN columns only: a title written so stays the text it is', () => {
+    const p = parseImportCsv([GOODREADS_HEADER, gr({ id: 9, title: '="Dune"', author: 'Ada Lind', isbn13: I1, shelf: 'read' })].join('\n'), TODAY);
+    expect(p.rows.map((r) => [r.title, r.isbn13])).toEqual([['="Dune"', I1]]);
   });
 
   it('days and ISBN cells', () => {
@@ -522,7 +528,7 @@ describe('Open Library, ISBNs and titles only, through the egress client', () =>
     const ol = openLibrary(OL);
     const a = await app({ ol });
     const alex = a.as('p_alex');
-    expect((await a.call(alex, 'GET', '/settings')).json().bookData).toMatchObject({ openLibrary: true, egress: true, leaves: [expect.stringMatching(/ISBN.*title.*never its author/), expect.stringMatching(/covers/)] });
+    expect((await a.call(alex, 'GET', '/settings')).json().bookData).toMatchObject({ openLibrary: true, egress: true, leaves: [expect.stringMatching(/ISBN, and its title when it has none or Open Library does not know the ISBN \(never its author/), expect.stringMatching(/covers/)] });
     expect((await a.call(a.as('p_sam'), 'PATCH', '/settings', { bookData: { openLibrary: false } })).statusCode).toBe(403);
     expect((await a.call(alex, 'PATCH', '/settings', { bookData: { openLibrary: 'no' } })).statusCode).toBe(400);
     expect((await a.call(alex, 'PATCH', '/settings', { bookData: { openLibrary: false } })).statusCode).toBe(200);
@@ -533,6 +539,8 @@ describe('Open Library, ISBNs and titles only, through the egress client', () =>
     expect(ol.asked).toEqual([]);
     // The jobs ask nothing either.
     expect(await refreshMetadata(a.db, ol, { sleep: async () => {} })).toMatchObject({ status: 'blocked' });
+    a.db.insert(t.bookMeta).values({ bookId: 'b_tide', source: 'openlibrary', coverId: '42', status: 'found', fetchedAt: TODAY }).run();
+    expect(await refreshCovers(a.db, ol, { dataDir: '/nonexistent', workDir: null }, { sleep: async () => {} })).toMatchObject({ status: 'blocked', detail: expect.stringMatching(/turned off/) });
     expect(ol.asked).toEqual([]);
     // On again: the metadata job's data proposes for the import (still only proposals).
     await a.call(alex, 'PATCH', '/settings', { bookData: { openLibrary: true } });
@@ -582,5 +590,100 @@ describe('Open Library, ISBNs and titles only, through the egress client', () =>
     await a.settle();
     expect(reading(db, 'p_alex', bookNamed(db, 'Tides of Trade')!.id)?.status).toBe('read');
     expect(db.select().from(t.bookImport).where(eq(t.bookImport.id, 'imp_restart')).get()?.state).toBe('done');
+  });
+});
+
+describe('titles and names in every script (philobiblos#86 review)', () => {
+  it('keys hold the letters and digits of every script: titles in other scripts never collide', () => {
+    expect(titleKey('三体 2')).not.toBe(titleKey('Тихий Дон 2'));
+    expect(titleKey('第1巻')).not.toBe(titleKey('Том 1'));
+    expect(titleKey('Война и мир')).not.toBe(titleKey('Анна Каренина'));
+    expect(titleKey('Война и мир')).toBe(titleKey('ВОЙНА И МИР!'));
+    expect(titleKey('The Cartographer\'s Ledger (Coastlines, #2)')).toBe(titleKey('The cartographers ledger'));
+    expect(titleKey('Bücher über Bücher')).toBe(titleKey('Bucher uber Bucher'));
+    expect(titleKey('हिंदी')).not.toBe(titleKey('हद'));
+    expect(bookKey('Война и мир', 'Лев Толстой')).not.toBe(bookKey('Анна Каренина', 'Лев Толстой'));
+    expect(sameAuthor('Лев Толстой', 'Толстой')).toBe(true);
+    expect(sameAuthor('Лев Толстой', 'Толстой, Лев')).toBe(true);
+    expect(sameAuthor('Лев Толстой', 'Фёдор Достоевский')).toBe(false);
+    expect(sameAuthor('刘慈欣', '刘慈欣')).toBe(true);
+  });
+
+  it('a paste of 三体 2 is not Тихий Дон 2; the same non-Latin book twice is one book', async () => {
+    const a = await app({ env: { PHILOBIBLOS_EGRESS: 'off' } });
+    await a.call(a.as('p_alex'), 'POST', '/people/p_alex/imports', { csv: 'title,author\nТихий Дон 2,Михаил Шолохов\nВойна и мир,Лев Толстой\n' });
+    const don = bookNamed(a.db, 'Тихий Дон 2')!;
+    expect((await a.call(a.as('p_sam'), 'POST', '/people/p_sam/imports', { pasted: '三体 2' })).json()).toMatchObject({ books: 0, unmatched: 1 });
+    expect(reading(a.db, 'p_sam', don.id)).toBeUndefined();
+    // A non-Latin author matches its book: no duplicate a second time, by name or as "Surname, Name".
+    expect((await a.call(a.as('p_sam'), 'POST', '/people/p_sam/imports', { csv: 'title,author\nВойна и мир,"Толстой, Лев"\nТихий Дон 2,Шолохов\n' })).json()).toMatchObject({ books: 2, added: 0 });
+    expect(a.db.select().from(t.book).where(eq(t.book.title, 'Война и мир')).all()).toHaveLength(1);
+  });
+
+  it('read books by title: two titles in another script are two books (POST /people/{id}/read-books)', async () => {
+    const a = await app({ env: { PHILOBIBLOS_EGRESS: 'off' } });
+    const first = (await a.call(a.as('p_sam'), 'POST', '/people/p_sam/read-books', { title: 'Война и мир' })).json();
+    const second = (await a.call(a.as('p_sam'), 'POST', '/people/p_sam/read-books', { title: 'Анна Каренина' })).json();
+    const again = (await a.call(a.as('p_sam'), 'POST', '/people/p_sam/read-books', { title: 'Война и мир' })).json();
+    expect(first.book.id).not.toBe(second.book.id);
+    expect(again.book.id).toBe(first.book.id);
+    // The same title by another author is another book.
+    const byOther = (await a.call(a.as('p_sam'), 'POST', '/people/p_sam/read-books', { title: 'Война и мир', author: 'Пётр Иванов' })).json();
+    expect(byOther.book.id).not.toBe(first.book.id);
+    // A book stored under the seed's old key ("|") no longer catches every such title.
+    a.db.insert(t.book).values({ id: 'b_old', title: 'Преступление и наказание', authorsJson: '[]', audience: 'adult', normKey: '|', createdAt: TODAY }).run();
+    const other = (await a.call(a.as('p_sam'), 'POST', '/people/p_sam/read-books', { title: 'Идиот' })).json();
+    expect(other.book.id).not.toBe('b_old');
+    expect((await a.call(a.as('p_sam'), 'POST', '/people/p_sam/read-books', { title: 'Преступление и наказание' })).json().book.id).toBe('b_old');
+  });
+
+  it('Open Library\'s answer titled "2" is not 三体 2', async () => {
+    const e: Egress = { ...nowherePush, get: async (url) => ({ status: 200, type: 'application/json', url, body: Buffer.from(JSON.stringify({ docs: [{ key: '/works/OL9W', title: '2', author_name: ['Bo Berg'] }] })) }) };
+    expect(await identify(e, { title: '三体 2', author: null })).toBeNull();
+  });
+});
+
+describe('the review\'s other findings (philobiblos#86)', () => {
+  const OL = [
+    { isbn13: I1, key: '/works/OL1W', title: 'Harbour Lights of Quillmere', author: 'Ines Varga', subjects: ['Harbours', 'Lighthouses', 'Storms', 'Fishing', 'Coasts', 'Maps'] },
+  ];
+
+  it('turning takeawaysToAi off keeps an import\'s proposals (they come from book data, not takeaways)', async () => {
+    const a = await app({ ol: openLibrary(OL) });
+    const alex = a.as('p_alex');
+    // One of the household's ideas among its subjects (a book_idea row), the others new names (idea_proposal rows).
+    a.db.insert(t.idea).values({ id: 'i_storms', name: 'Storms' }).run();
+    const imp = (await a.call(alex, 'POST', '/people/p_alex/imports', { csv: `title,author,isbn\nHarbour Lights of Quillmere,Ines Varga,${I1}\n` })).json();
+    await a.settle();
+    // At most three ideas a book, whatever its subjects.
+    expect((await a.call(alex, 'GET', `/imports/${imp.id}`)).json()).toMatchObject({ proposals: 3 });
+    await a.call(alex, 'PATCH', '/settings', { person: { takeawaysToAi: true } });
+    expect((await a.call(alex, 'PATCH', '/settings', { person: { takeawaysToAi: false } })).statusCode).toBe(200);
+    expect((await a.call(alex, 'GET', `/imports/${imp.id}`)).json()).toMatchObject({ proposals: 3 });
+  });
+
+  it('a row\'s ISBN never matches, by its title, a book with another ISBN', async () => {
+    const a = await app({ env: { PHILOBIBLOS_EGRESS: 'off' } });
+    a.db.insert(t.book).values({ id: 'b_ed1', title: 'Tides of Trade', authorsJson: '["Mira Okafor"]', isbn13: I3, audience: 'adult', normKey: 'x', createdAt: TODAY }).run();
+    expect((await a.call(a.as('p_alex'), 'POST', '/people/p_alex/imports', { csv: `title,author,isbn\nTides of Trade,Mira Okafor,${I2}\n` })).json()).toMatchObject({ books: 1, added: 1 });
+    expect(reading(a.db, 'p_alex', 'b_ed1')).toBeUndefined();
+  });
+
+  it('a book added while an import is being looked up is the one its row then names, not a second copy', async () => {
+    const base = openLibrary([
+      { isbn13: I1, key: '/works/OL1W', title: 'Harbour Lights of Quillmere', author: 'Ines Varga', subjects: [] },
+      { isbn13: I2, key: '/works/OL5W', title: 'Tides of Trade', author: 'Mira Okafor', subjects: [] },
+    ]);
+    const db = household();
+    const ol: Egress = { ...base, get: async (url, want) => {
+      // Someone adds the second book by hand while the first row's answer is on its way.
+      if (url.includes(I2) && !db.select().from(t.book).where(eq(t.book.title, 'Tides of Trade')).get()) db.insert(t.book).values({ id: 'b_meanwhile', title: 'Tides of Trade', authorsJson: '["Mira Okafor"]', audience: 'adult', normKey: 'x', createdAt: TODAY }).run();
+      return base.get(url, want);
+    } };
+    const a = await app({ ol, db });
+    await a.call(a.as('p_alex'), 'POST', '/people/p_alex/imports', { pasted: `${I1}\n${I2}` });
+    await a.settle();
+    expect(db.select().from(t.book).where(eq(t.book.title, 'Tides of Trade')).all().map((b) => b.id)).toEqual(['b_meanwhile']);
+    expect(reading(db, 'p_alex', 'b_meanwhile')?.status).toBe('read');
   });
 });

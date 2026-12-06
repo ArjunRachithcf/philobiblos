@@ -19,7 +19,7 @@ export function openLibraryOn(db: Db): boolean {
  * books/openlibrary.ts and jobs/books.ts send them. Nothing about a person, an author or the household.
  */
 export const OPEN_LIBRARY_LEAVES = [
-  'To openlibrary.org: a book’s ISBN, or its title when it has none (never its author, a person or anything of the household), to find its subjects, description and cover',
+  'To openlibrary.org: a book’s ISBN, and its title when it has none or Open Library does not know the ISBN (never its author, a person or anything of the household), to find its subjects, description and cover',
   'To covers.openlibrary.org, and the Internet Archive’s hosts it sends covers from: the number of a cover Open Library named',
 ] as const;
 

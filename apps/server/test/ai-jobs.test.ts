@@ -282,6 +282,24 @@ describe('tagBook', () => {
   });
 });
 
+describe('tagBook and an import\'s proposals (philobiblos#86 review)', () => {
+  it('an import\'s proposal nobody confirmed leaves the book to the AI; a confirmed one tags it', async () => {
+    const { db, cfg } = setup();
+    db.insert(t.bookImport).values({ id: 'imp_ai', personId: 'p_sam', importedBy: 'p_sam', format: 'pasted', state: 'done', createdAt: NOW }).run();
+    db.insert(t.ideaProposal).values({ id: 'ip_imp', bookId: 'b_mail', name: 'Harbours', layer: 'core', confidence: 0.5, importId: 'imp_ai', privateTo: 'p_sam' }).run();
+    db.insert(t.bookIdea).values({ bookId: 'b_pdf', ideaId: 'i_markets', layer: 'core', confidence: 0.5, importId: 'imp_ai', privateTo: 'p_sam' }).run();
+    const m = model();
+    await jobs(db, cfg, m).tagBooks();
+    expect(m.requests.filter((r) => r.job === 'tagBook')).toHaveLength(2);
+    const { db: db2, cfg: cfg2 } = setup();
+    db2.insert(t.bookImport).values({ id: 'imp_ai', personId: 'p_sam', importedBy: 'p_sam', format: 'pasted', state: 'done', createdAt: NOW }).run();
+    db2.insert(t.bookIdea).values({ bookId: 'b_pdf', ideaId: 'i_markets', layer: 'core', confidence: 0.5, state: 'confirmed', importId: 'imp_ai', privateTo: 'p_sam' }).run();
+    const m2 = model();
+    await jobs(db2, cfg2, m2).tagBooks();
+    expect(m2.requests.filter((r) => r.job === 'tagBook')).toHaveLength(1);
+  });
+});
+
 describe('redundancy', () => {
   it('a proposed redundancy closes nothing until a person confirms it', async () => {
     const { db, cfg } = setup();

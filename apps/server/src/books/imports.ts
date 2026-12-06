@@ -19,19 +19,17 @@
 // - What is kept: the books it named and the rows that wait (their title, author, ISBN and status); never the file,
 //   its other columns or a skipped row's text. Open Library is asked in the background, one request at a time with a
 //   pause (ImportLookups), at most IMPORT_LOOKUPS rows and IMPORT_META books an import.
-import { and, asc, count, desc, eq, inArray } from 'drizzle-orm';
+import { and, asc, count, desc, eq, inArray, sql } from 'drizzle-orm';
 import { ulid } from 'ulid';
 import type { components } from '@philobiblos/contracts/openapi';
 import type { Db } from '../db/open';
 import * as t from '../db/schema';
 import { getPerson, view, type Person } from '../household/people';
 import { plainName } from '../household/names';
-import { authorIs } from '../mail/effects';
 import { EgressError, type Egress } from '../net/egress';
 import { confirmIdeaProposal, knownIdea, proposeFromImport } from '../knowledge/from-run';
 import { bookRef, importReading } from '../library/library';
-import { norm } from '../seed/import';
-import { titleKey } from './add';
+import { bookKey, sameAuthor, titleKey } from './keys';
 import { ImportFileError, parseImportCsv, parsePasted, type ImportRow, type ImportStatus, type ParsedImport, type Skipped } from './import-file';
 import { identify, lookup, type Identified } from './openlibrary';
 
@@ -68,10 +66,13 @@ export function importTarget(db: Db, viewerId: string, personId: string): Person
 
 interface Known { id: string; authors: string[]; isbn13: string | null }
 /** The household's books by ISBN and by title (titleKey), read once for a whole import. */
-interface Index { isbn: Map<string, string>; title: Map<string, Known[]> }
+interface Index { isbn: Map<string, string>; title: Map<string, Known[]>; top: number }
+
+/** The books table's newest row (one step down its b-tree): an index made at it holds every book added since. */
+const newest = (db: Db) => db.select({ top: sql<number | null>`max(rowid)` }).from(t.book).get()?.top ?? 0;
 
 function index(db: Db): Index {
-  const ix: Index = { isbn: new Map(), title: new Map() };
+  const ix: Index = { isbn: new Map(), title: new Map(), top: newest(db) };
   for (const b of db.select({ id: t.book.id, title: t.book.title, authorsJson: t.book.authorsJson, isbn13: t.book.isbn13 }).from(t.book).all()) {
     remember(ix, b.id, b.title, JSON.parse(b.authorsJson) as string[], b.isbn13);
   }
@@ -96,7 +97,7 @@ export function matchRow(ix: Index, r: { title: string | null; author: string | 
   }
   if (!r.title) return 'none';
   const same = (ix.title.get(titleKey(r.title)) ?? []).filter((b) => !(r.isbn13 && b.isbn13 && b.isbn13 !== r.isbn13));
-  const hits = r.author ? same.filter((b) => b.authors.some((a) => authorIs(a, r.author!))) : same;
+  const hits = r.author ? same.filter((b) => b.authors.some((a) => sameAuthor(a, r.author!))) : same;
   return hits.length === 1 ? hits[0]!.id : hits.length ? 'several' : 'none';
 }
 
@@ -104,8 +105,9 @@ function addBook(db: Db, ix: Index, b: { title: string; author: string | null; i
   const id = ulid();
   // An ISBN another book has already (another row named it by title): the new book goes without it.
   const isbn13 = b.isbn13 && !ix.isbn.has(b.isbn13) ? b.isbn13 : null;
-  db.insert(t.book).values({ id, title: b.title, authorsJson: JSON.stringify(b.author ? [b.author] : []), isbn13, audience, normKey: `${norm(b.title)}|${norm(b.author ?? '')}`, createdAt: iso }).run();
+  db.insert(t.book).values({ id, title: b.title, authorsJson: JSON.stringify(b.author ? [b.author] : []), isbn13, audience, normKey: bookKey(b.title, b.author), createdAt: iso }).run();
   remember(ix, id, b.title, b.author ? [b.author] : [], isbn13);
+  ix.top = newest(db);
   return id;
 }
 
@@ -310,12 +312,17 @@ export class ImportLookups {
       }
     };
     const rows = this.db.select().from(t.importRow).where(and(eq(t.importRow.importId, imp.id), eq(t.importRow.state, 'pending'))).orderBy(asc(t.importRow.idx)).limit(IMPORT_LOOKUPS).all();
+    let ix: Index | null = null;
     for (const r of rows) {
       let found: Identified | null | 'ambiguous' = null;
       if (r.isbn13) { const isbn13 = r.isbn13; found = await ask(() => identify(this.egress, { isbn13 })); }
       if (found === null && r.title) { const title = r.title; found = await ask(() => identify(this.egress, { title, author: r.author })); }
       if (stopped || this.closed) return;
       const hit = found !== null && found !== 'ambiguous' ? found : null;
+      // The household's books, read once for the import and again only when someone else added or removed one meanwhile
+      // (one look at its newest row, never a full read a row: philobiblos#86 review).
+      if (!ix || newest(this.db) !== ix.top) ix = index(this.db);
+      const current = ix;
       this.db.transaction((tx0) => {
         const tx = tx0 as unknown as Db;
         // The import or the row may have gone meanwhile (its person removed, say).
@@ -323,9 +330,11 @@ export class ImportLookups {
         if (!hit) { tx.update(t.importRow).set({ state: 'unmatched' }).where(and(eq(t.importRow.importId, imp.id), eq(t.importRow.idx, r.idx))).run(); return; }
         const iso = now().toISOString();
         const kid = getPerson(tx, imp.personId)?.role === 'kid';
-        const ix = index(tx);
+        const ix = current;
         const named = { title: hit.title, author: hit.authors[0] ?? null, isbn13: r.isbn13 };
-        const m = matchRow(ix, named);
+        let m = matchRow(ix, named);
+        // A book removed since the index was read: read it again (rare; a removed book is never matched).
+        if (m !== 'none' && m !== 'several' && !tx.select({ id: t.book.id }).from(t.book).where(eq(t.book.id, m)).get()) m = matchRow(index(tx), named);
         // Open Library's title and author name several of the household's books: still not one Philobiblos can tell.
         if (m === 'several') { tx.update(t.importRow).set({ state: 'unmatched' }).where(and(eq(t.importRow.importId, imp.id), eq(t.importRow.idx, r.idx))).run(); return; }
         const bookId = m !== 'none' ? m : addBook(tx, ix, named, kid ? 'kids' : 'adult', iso);
