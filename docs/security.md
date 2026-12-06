@@ -194,6 +194,15 @@ it, and `apps/server/test/env.test.ts` fails once the version says 0.2):
   a setting is set, its old names are all ignored, so old and new never mix. docker-compose.yml reads a `.env`'s `SHELF_*` the same way. The image's
   defaults (`/data`, `/keys`, `/work`, `0.0.0.0:8080`) are applied after the old names, never as the Dockerfile's `ENV`:
   an `ENV PHILOBIBLOS_DATA_DIR=/data` would win over a household's `SHELF_DATA_DIR` and open an empty database elsewhere.
+- **The sealing key and the keys folder (upgrade note, philobiblos#33).** `PHILOBIBLOS_KEYS_DIR` set together with an
+  old `SHELF_SEALING_KEY` or `SHELF_SEALING_KEY_FILE` is refused at start, with a message naming both: keep one. The old
+  key would still be the key, while the new folder looked like its home; once the old name went, standalone would make a
+  fresh `sealing.key` in that folder and the delivery address and the mailbox's tokens would no longer open. Nothing is
+  made when it refuses. To keep the key you have, leave out `PHILOBIBLOS_KEYS_DIR` and rename the old name to
+  `PHILOBIBLOS_SEALING_KEY` or `PHILOBIBLOS_SEALING_KEY_FILE`. To use the folder, copy the key there as `sealing.key`
+  (0600; a `SHELF_SEALING_KEY` value written into the file as it is) and then leave out the old name. The image's own
+  `/keys` default and docker-compose.yml's `PHILOBIBLOS_KEYS_DIR: /keys` never trigger it: compose passes no `SHELF_*`
+  name into the container, and the default is not a setting the household made.
 - **Session cookie**: `shelf_session` is still read when `philobiblos_session` is absent (never when it is there, even
   dead), with the same check (its SHA-256 must be a live session row). The first request that brings it gets
   `philobiblos_session` with the same token, the same attributes and only what is left of the session, and
