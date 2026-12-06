@@ -6,7 +6,8 @@ import { join } from 'node:path';
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 import { eq } from 'drizzle-orm';
 import { buildApp, type BuiltApp } from '../src/app';
-import { createInvite, createRecoveryLink, ensureSetupLink, findInvite, openRecovery, SETUP_FILE } from '../src/auth/invites';
+import { createInvite, createRecoveryLink, ensureSetupLink, findInvite, openRecovery, SETUP_FILE, useInvite } from '../src/auth/invites';
+import { hashToken } from '../src/auth/tokens';
 import { removePerson } from '../src/household/people';
 import { FRESH_MINUTES, IDLE_DAYS, createSession, sessionPerson } from '../src/auth/sessions';
 import { Challenges } from '../src/auth/webauthn';
@@ -200,6 +201,37 @@ describe('sessions, invites and challenges expire', () => {
       expect(findInvite(hh, own.token, new Date(t0.getTime() + 23 * 3_600_000))).not.toBeNull();
       expect(findInvite(hh, own.token, new Date(t0.getTime() + 25 * 3_600_000))).toBeNull();
     }
+  });
+  it('an invite that expires between the options and the enrolment enrols no one (401, no passkey added)', async () => {
+    const hh = household();
+    const a = (await buildApp(cfg, hh, { webauthn: fakeWebAuthn() })).app;
+    try {
+      for (const kind of ['admin', 'self', 'recovery', 'setup'] as const) {
+        const personId = kind === 'admin' ? 'p_sam' : kind === 'setup' ? undefined : 'p_alex';
+        const { token } = createInvite(hh, cfg, { kind, personId, createdBy: kind === 'admin' ? 'p_alex' : undefined });
+        const o = await a.inject({ method: 'POST', url: '/api/auth/enrol/options', payload: { token, ...(kind === 'setup' ? { name: 'Quinn' } : {}) }, headers: H });
+        expect(o.statusCode, kind).toBe(200);
+        hh.update(t.invite).set({ expiresAt: new Date(Date.now() - 1000).toISOString() }).where(eq(t.invite.tokenHash, hashToken(token))).run();
+        const { challengeId, options } = o.json();
+        const v = await a.inject({ method: 'POST', url: '/api/auth/enrol/verify', payload: { challengeId, response: { id: `cred-late-${kind}`, challenge: options.challenge } }, headers: H });
+        expect([v.statusCode, v.json()], kind).toEqual([401, { error: 'this link is unknown, used or expired' }]);
+        expect(v.cookies.find((c) => c.name === 'philobiblos_session'), kind).toBeUndefined();
+        expect(hh.select().from(t.passkey).where(eq(t.passkey.id, `cred-late-${kind}`)).all(), kind).toEqual([]);
+        expect(hh.select().from(t.invite).where(eq(t.invite.tokenHash, hashToken(token))).get()!.usedAt, kind).toBeNull();
+      }
+      expect(hh.select().from(t.person).where(eq(t.person.name, 'Quinn')).all()).toEqual([]);
+    } finally {
+      await a.close();
+    }
+  });
+  it('useInvite spends only an unused, unexpired invite', () => {
+    const hh = household();
+    const t0 = new Date('2026-11-01T00:00:00Z');
+    createInvite(hh, cfg, { kind: 'self', personId: 'p_alex', createdBy: 'p_alex', now: t0 });
+    const id = hh.select().from(t.invite).get()!.id;
+    expect(useInvite(hh, id, new Date(t0.getTime() + 25 * 3_600_000))).toBe(false);
+    expect(useInvite(hh, id, new Date(t0.getTime() + 3_600_000))).toBe(true);
+    expect(useInvite(hh, id, new Date(t0.getTime() + 2 * 3_600_000))).toBe(false);
   });
   it('a challenge lasts 5 minutes and is used once', () => {
     const c = new Challenges();

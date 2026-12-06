@@ -48,9 +48,10 @@ export function spendInvites(db: Db, personId: string, now = new Date()): void {
   db.update(t.invite).set({ usedAt: now.toISOString() }).where(and(eq(t.invite.personId, personId), isNull(t.invite.usedAt))).run();
 }
 
-/** Marks an invite used; false if someone else used it first. */
+/** Marks an invite used; false if someone else used it first or it has expired. */
 export function useInvite(db: Db, id: string, now = new Date()): boolean {
-  return db.update(t.invite).set({ usedAt: now.toISOString() }).where(and(eq(t.invite.id, id), isNull(t.invite.usedAt))).run().changes === 1;
+  return db.update(t.invite).set({ usedAt: now.toISOString() })
+    .where(and(eq(t.invite.id, id), isNull(t.invite.usedAt), gt(t.invite.expiresAt, now.toISOString()))).run().changes === 1;
 }
 
 /** An open recovery link (`philobiblos recover`). */

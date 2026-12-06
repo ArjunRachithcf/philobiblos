@@ -564,6 +564,20 @@ describe('a link\'s uses count only at the passkey\'s enrolment, in the same tra
     expect(db.select().from(t.passkey).where(eq(t.passkey.id, 'cred-2')).all()).toEqual([]);
   });
 
+  it('expired between the options and the enrolment: the same answer, and nothing kept (#79)', async () => {
+    const { app: a, db } = await app();
+    home(db);
+    const { id, token } = await makeLink(a, db);
+    const o = await options(a, token, 'Jordan');
+    expect(o.statusCode).toBe(200);
+    db.update(t.joinLink).set({ expiresAt: new Date(Date.now() - 1000).toISOString() }).where(eq(t.joinLink.id, id)).run();
+    const late = await verify(a, o.json(), 'cred-late');
+    expect([late.statusCode, late.json()]).toEqual([404, NOT_HERE]);
+    expect(db.select().from(t.joinLink).where(eq(t.joinLink.id, id)).get()!.uses).toBe(0);
+    expect(waitingPeople(db)).toEqual([]);
+    expect(db.select().from(t.passkey).where(eq(t.passkey.id, 'cred-late')).all()).toEqual([]);
+  });
+
   it('an enrolment that fails (a passkey already enrolled) counts no use and stores no one', async () => {
     const { app: a, db } = await app();
     home(db);

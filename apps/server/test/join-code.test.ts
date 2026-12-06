@@ -200,6 +200,36 @@ describe('a link with the mail-domain rule', () => {
   });
 });
 
+describe('a verified address is judged again at the enrolment (#79)', () => {
+  it('kept past its 30 minutes between the options and the enrolment: it no longer matches, so a refusing link refuses and stores no one', async () => {
+    const b = await app();
+    const { id, token } = await makeLink(b.app, b.db, { accept: 'automatic', nonMatches: 'refuse', mailDomain: DOMAIN });
+    const request = await prove(b, token, `jordan@${DOMAIN}`);
+    const o = await post(b.app, '/api/join/options', { token, name: 'Jordan', request });
+    expect(o.statusCode).toBe(200);
+    const old = new Date(Date.now() - JOIN_CODE.keepMs - 1000).toISOString();
+    b.db.update(t.joinCode).set({ createdAt: old }).where(eq(t.joinCode.requestHash, requestHash(request))).run();
+    const s = o.json() as { challengeId: string; options: { challenge: string } };
+    const v = await post(b.app, '/api/join/verify', { challengeId: s.challengeId, response: { id: 'cred-late', challenge: s.options.challenge } });
+    expect([v.statusCode, v.json()]).toEqual([404, NOT_HERE]);
+    expect(b.db.select().from(t.person).where(eq(t.person.name, 'Jordan')).all()).toEqual([]);
+    expect(b.db.select().from(t.passkey).where(eq(t.passkey.id, 'cred-late')).all()).toEqual([]);
+    expect(b.db.select().from(t.joinLink).where(eq(t.joinLink.id, id)).get()!.uses).toBe(0);
+  });
+
+  it('kept past its 30 minutes on a link that lets non-matches wait: they wait, never let in', async () => {
+    const b = await app();
+    const { token } = await makeLink(b.app, b.db);
+    const request = await prove(b, token, `jordan@${DOMAIN}`);
+    const o = await post(b.app, '/api/join/options', { token, name: 'Jordan', request });
+    b.db.update(t.joinCode).set({ createdAt: new Date(Date.now() - JOIN_CODE.keepMs - 1000).toISOString() }).where(eq(t.joinCode.requestHash, requestHash(request))).run();
+    const s = o.json() as { challengeId: string; options: { challenge: string } };
+    const v = await post(b.app, '/api/join/verify', { challengeId: s.challengeId, response: { id: 'cred-late', challenge: s.options.challenge } });
+    expect(v.json()).toMatchObject({ waiting: true });
+    expect(b.db.select().from(t.person).where(eq(t.person.name, 'Jordan')).get()).toMatchObject({ state: 'waiting', admittedDomain: null });
+  });
+});
+
 describe('a verified address is spent only by an enrolment that stores someone', () => {
   it('a passkey already enrolled: the request still counts on the next try', async () => {
     const b = await app();
