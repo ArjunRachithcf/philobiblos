@@ -1855,6 +1855,11 @@ export interface components {
              * @constant
              */
             part?: true;
+            /** @description with unplaced: which row of the entry each such mail line may be (1 the first), and the title the mail gives it, so a book that only shares a price shows (philobiblos#70) */
+            settles?: {
+                row: number;
+                title: string | null;
+            }[];
             /** @description copies of the mail's lines Philobiblos could not place that lines of the entry may be, the same copies at the same total (philobiblos#70): the entry counts them either way; the same also settles those lines of the mail, which the Inbox then no longer adds */
             unplaced?: number;
         };

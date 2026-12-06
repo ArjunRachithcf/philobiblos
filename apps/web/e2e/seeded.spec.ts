@@ -702,9 +702,9 @@ test('an invoice holding two mails\' books: asked about each mail in turn, and a
   await card.getByLabel('Or paste it').fill('title,qty,price\nThe Lantern Keeper\'s Atlas,1,10.00\nA Map of Small Rivers,1,12.00\nSalt and Cedar,1,15.00\n');
   await card.getByRole('button', { name: 'Record the invoice' }).click();
   // The mail it holds most of first: its line it could not place may be the map.
-  const first = card.getByRole('group', { name: /^Does this invoice hold the one that came by mail on .*\? Its 1 other copy counts either way\. The 1 copy the mail named but Philobiblos could not place counts from this invoice either way\.$/ });
+  const first = card.getByRole('group', { name: /^Does this invoice hold the one that came by mail on .*\? Its 1 other copy counts either way\. The mail named a line Philobiblos could not place: row 2 may be its “Small Rivers”\. That row counts from this invoice either way\.$/ });
   await expect(first).toBeFocused();
-  await expect(first.getByText(/recorded from this invoice either way, and the same invoice also takes it out of the Inbox\./)).toBeVisible();
+  await expect(first.getByText(/row 2 may be its “Small Rivers”\. That one is recorded from this invoice either way, and the same invoice also takes the mail’s line out of the Inbox; if it is another book, answer another purchase\./)).toBeVisible();
   await expectAccessible(page, 'this month, an invoice asked about a mail');
   await first.getByRole('button', { name: 'It holds that invoice' }).click();
   // Then the other mail, for what it holds beyond the first: another purchase is no reason to refuse it.

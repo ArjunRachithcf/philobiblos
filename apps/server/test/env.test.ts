@@ -161,8 +161,19 @@ describe('PHILOBIBLOS_KEYS_DIR beside an old sealing key (philobiblos#33)', () =
     }
   });
 
-  it('refused even when a new sealing key name is set too: one of the three goes', () => {
-    expect(() => loadConfig({ PHILOBIBLOS_KEYS_DIR: '/keys', PHILOBIBLOS_SEALING_KEY_FILE: '/run/secrets/k', ...OLD_FILE })).toThrow(/keep one/);
+  it('not refused when a new sealing key name is set too: the new key is the key, the old name ignored with the warning (review of #85)', () => {
+    for (const fresh of [{ PHILOBIBLOS_SEALING_KEY_FILE: '/run/secrets/k' }, { PHILOBIBLOS_SEALING_KEY: SECRET }]) {
+      for (const old of [OLD_KEY, OLD_FILE, { ...OLD_KEY, ...OLD_FILE }]) {
+        const said: string[] = [];
+        resetLegacyEnvWarning();
+        const env = { PHILOBIBLOS_KEYS_DIR: '/keys', ...fresh, ...old };
+        expect(resolveEnv(env, (m) => said.push(m))).not.toHaveProperty('PHILOBIBLOS_SEALING_KEY' in fresh ? 'PHILOBIBLOS_SEALING_KEY_FILE' : 'PHILOBIBLOS_SEALING_KEY');
+        expect(said[0]).toMatch(/ignored SHELF_SEALING_KEY/);
+        expect(loadConfig(env).sealingKey).toEqual('PHILOBIBLOS_SEALING_KEY' in fresh ? { value: SECRET } : { file: '/run/secrets/k', create: false });
+      }
+    }
+    // A blank new name is no name: the old key would be read, so refused.
+    expect(() => loadConfig({ PHILOBIBLOS_KEYS_DIR: '/keys', PHILOBIBLOS_SEALING_KEY_FILE: ' ', ...OLD_FILE })).toThrow(/keep one/);
   });
 
   it('a blank PHILOBIBLOS_KEYS_DIR or a blank old key is no value: nothing to refuse', () => {

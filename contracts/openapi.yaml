@@ -700,6 +700,7 @@ components:
         total: { allOf: [ { $ref: '#/components/schemas/Money' } ], description: 'the mail''s books'' total' }
         more: { type: integer, minimum: 1, description: 'the entry holds the mail''s copies and this many more: the same counts only these' }
         part: { const: true, description: 'the entry is part of the mail: the same counts nothing (but its lines the mail could not place, unplaced)' }
+        settles: { type: array, description: 'with unplaced: which row of the entry each such mail line may be (1 the first), and the title the mail gives it, so a book that only shares a price shows (philobiblos#70)', items: { type: object, required: [row, title], properties: { row: { type: integer, minimum: 1 }, title: { type: [string, 'null'] } } } }
         unplaced: { type: integer, minimum: 1, description: 'copies of the mail''s lines Philobiblos could not place that lines of the entry may be, the same copies at the same total (philobiblos#70): the entry counts them either way; the same also settles those lines of the mail, which the Inbox then no longer adds' }
     EntryAsked:
       type: object

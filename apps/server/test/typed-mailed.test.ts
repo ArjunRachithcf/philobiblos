@@ -977,8 +977,9 @@ describe('a mail line Philobiblos could not place, and the same invoice typed in
     const before = copies(db);
     const body = { lines: [tide(), MAP] };
     const e = askedOf(() => typed(db, body, LATER));
-    expect(e.message).toBe('Is this the invoice that came by mail on 16 November 2026? The 1 copy the mail named but Philobiblos could not place counts from this invoice either way.');
-    expect(e.maybeMailed).toEqual({ mail, cameOn: '2026-11-16T00:00:00.000Z', number: '99001122', total: 3190, unplaced: 1 });
+    // It names the row and the mail's own words for its line, so a book that only shares a price shows (review of #85).
+    expect(e.message).toBe('Is this the invoice that came by mail on 16 November 2026? The mail named a line Philobiblos could not place: row 2 may be its “A Map of Small Rivers”. That row counts from this invoice either way.');
+    expect(e.maybeMailed).toEqual({ mail, cameOn: '2026-11-16T00:00:00.000Z', number: '99001122', total: 3190, unplaced: 1, settles: [{ row: 2, title: 'A Map of Small Rivers' }] });
     expect(copies(db)).toEqual(before);
     const r = typed(db, { ...body, mailed: [{ mail, answer: 'same' }] }, LATER);
     expect(r.sameAsMail).toMatchObject({ mail, unplaced: 1 });
@@ -1039,7 +1040,7 @@ describe('a mail line Philobiblos could not place, and the same invoice typed in
     await mailInvoice(db, '99001122', { rows: [TIDE_ROW, UNPLACED_ROW, BOATS_ROW] });
     const mail = mailItemId(mailRow(db).messageId);
     const e = askedOf(() => typed(db, { lines: [tide(), MAP] }, LATER));
-    expect(e.message).toBe('Is this invoice part of the one that came by mail on 16 November 2026? The 1 copy the mail named but Philobiblos could not place counts from this invoice either way.');
+    expect(e.message).toBe('Is this invoice part of the one that came by mail on 16 November 2026? The mail named a line Philobiblos could not place: row 2 may be its “A Map of Small Rivers”. That row counts from this invoice either way.');
     expect(e.maybeMailed).toMatchObject({ mail, part: true, unplaced: 1, total: 3990 });
     typed(db, { lines: [tide(), MAP], mailed: [{ mail, answer: 'same' }] }, LATER);
     expect(copies(db).filter((c) => c[0] === 'b_tide')).toHaveLength(1);
@@ -1052,7 +1053,9 @@ describe('a mail line Philobiblos could not place, and the same invoice typed in
     await mailInvoice(db, '99001122', { rows: [TIDE_ROW, ['9780000000033', 'Paper Boats', '1 ST', '20.00', '20.00 CHF', '2.6 %'], UNPLACED_ROW] });
     const mail = mailItemId(mailRow(db).messageId);
     const lines = [tide(), MAP, { title: 'Paper Boats of the Commons', author: 'Ines Varga', qty: 1, price: 2000 }];
-    expect(askedOf(() => typed(db, { lines }, LATER)).maybeMailed).toMatchObject({ mail, unplaced: 2 });
+    const e = askedOf(() => typed(db, { lines }, LATER));
+    expect(e.maybeMailed).toMatchObject({ mail, unplaced: 2, settles: [{ row: 3, title: 'Paper Boats' }, { row: 2, title: 'A Map of Small Rivers' }] });
+    expect(e.message).toMatch(/: row 3 may be its “Paper Boats”, row 2 may be its “A Map of Small Rivers”\. Those rows count from this invoice either way\.$/);
     const r = typed(db, { lines, mailed: [{ mail, answer: 'same' }] }, LATER);
     const shared = (JSON.parse(entries(db)[0]!.undoJson!) as { shared: unknown[] }).shared;
     expect(shared).toEqual([
@@ -1072,6 +1075,47 @@ describe('a mail line Philobiblos could not place, and the same invoice typed in
     const e = askedOf(() => typed(db, { lines: [hedgehog()] }, LATER));
     expect(e.message).toBe('Is this the invoice that came by mail on 16 November 2026?');
     expect(e.maybeMailed).toEqual({ mail, cameOn: '2026-11-16T00:00:00.000Z', number: '99001122', total: 1200 });
+  });
+
+  it('a line a named copy took is never a wildcard\'s too: the mail\'s tide and an unplaced line at its price, typed the tide once (review of #85)', async () => {
+    const PRICED = ['9780000000026', 'A Map of Small Rivers', '1 ST', '19.90', '19.90 CHF', '2.6 %'];
+    // Mailed first: part of the mail, never the same invoice; the same leaves the unplaced line in the Inbox.
+    const db = world();
+    await mailInvoice(db, '99001122', { rows: [TIDE_ROW, PRICED] });
+    const mail = mailItemId(mailRow(db).messageId);
+    const e = askedOf(() => typed(db, {}, LATER));
+    expect(e.message).toBe('Is this invoice part of the one that came by mail on 16 November 2026?');
+    expect(e.maybeMailed).toEqual({ mail, cameOn: '2026-11-16T00:00:00.000Z', number: '99001122', total: 3980, part: true });
+    const before = copies(db);
+    typed(db, { mailed: [{ mail, answer: 'same' }] }, LATER);
+    expect(copies(db)).toEqual(before);
+    expect(JSON.parse(entries(db)[0]!.undoJson!).shared).toEqual([{ bookId: 'b_tide', qty: 1, totalC: 1990 }]);
+    expect(lineOf(db, mail)).toEqual([1]);
+    // Typed first: the mail holds the typed tide and more; the same settles nothing, and the line waits in the Inbox.
+    const two = world();
+    const t1 = typed(two);
+    await mailInvoice(two, '99001122', { rows: [TIDE_ROW, PRICED] });
+    expect(parsed(two)).toMatchObject({ maybeTyped: t1.id });
+    answer(two, 'same');
+    expect(parsed(two).shared).toEqual({ [t1.id!]: [{ bookId: 'b_tide', qty: 1, totalC: 1990 }] });
+    expect(lineOf(two, mailItemId(mailRow(two).messageId))).toEqual([1]);
+  });
+
+  it('a stored settlement whose line is not a place in the mail is no settlement: the record counts as wholly shared (review of #85)', async () => {
+    for (const bad of [-1, '2', 1.5, null]) {
+      const db = world();
+      await mailInvoice(db, '99001122', { rows: [TIDE_ROW, HEDGEHOG_ROW, UNPLACED_ROW] });
+      const mail = mailItemId(mailRow(db).messageId);
+      typed(db, { lines: [tide(), MAP], mailed: [{ mail, answer: 'same' }] }, LATER);
+      const e = entries(db)[0]!;
+      const u = JSON.parse(e.undoJson!) as { shared: { line?: unknown }[] };
+      u.shared[1]!.line = bad;
+      db.update(t.orderEntry).set({ undoJson: JSON.stringify(u) }).where(eq(t.orderEntry.id, e.id)).run();
+      // Read as all of the mail shared (as a record from before #64): nothing of it is asked about again, and no line of it
+      // counts as settled.
+      expect(typed(db, { lines: [hedgehog()], dryRun: true }, LATER).maybeMailed, String(bad)).toBeUndefined();
+      expect(lineOf(db, mail), String(bad)).toEqual([2]);
+    }
   });
 
   it('typed first, then mailed: held as maybe the typed one; the same counts nothing again and settles the mail\'s line', async () => {

@@ -63,6 +63,8 @@ export interface MaybeMailed {
    * counts them either way; the same also settles the mail's lines.
    */
   unplaced?: number;
+  /** Which row of the entry each such mail line may be, and what the mail calls it (safeField, as the Inbox shows it): so a coincidence of price shows. */
+  settles?: { row: number; title: string | null }[];
 }
 
 export class EntryError extends Error {
@@ -479,15 +481,16 @@ function askedOf(m: MailedInvoice): MaybeMailed {
   const cameOn = m.day && DAY.test(m.day) ? m.day : `${(Number.isNaN(at) ? m.seenAt : new Date(at).toISOString()).slice(0, 10)}T00:00:00.000Z`;
   const more = m.overlap.rest.reduce((n, l) => n + l.qty, 0);
   const unplaced = m.settles.reduce((n, x) => n + x.qty, 0);
-  return { mail: mailItemId(m.key), cameOn, number: m.number, total: m.totalC, ...(more ? { more } : {}), ...(m.overlap.holds === 'part' ? { part: true as const } : {}), ...(unplaced ? { unplaced } : {}) };
+  const settles = m.settles.map((x) => ({ row: x.at + 1, title: safeField(x.title, []) }));
+  return { mail: mailItemId(m.key), cameOn, number: m.number, total: m.totalC, ...(more ? { more } : {}), ...(m.overlap.holds === 'part' ? { part: true as const } : {}), ...(unplaced ? { unplaced, settles } : {}) };
 }
 
 /** "Is this the invoice that came by mail on 16 November 2026?", as the entry overlaps the mail. */
 function question(a: MaybeMailed): string {
   const day = longDay(a.cameOn);
-  const copies = (n: number) => `${n} ${n === 1 ? 'copy' : 'copies'}`;
-  // The mail's lines Philobiblos could not place that this one may hold (philobiblos#70): counted from this one either way.
-  const unplaced = a.unplaced ? ` The ${copies(a.unplaced)} the mail named but Philobiblos could not place ${a.unplaced === 1 ? 'counts' : 'count'} from this invoice either way.` : '';
+  // The mail's lines Philobiblos could not place that rows of this one may be (philobiblos#70), by the mail's own words:
+  // counted from this one either way.
+  const unplaced = a.settles?.length ? ` The mail named ${a.settles.length === 1 ? 'a line' : 'lines'} Philobiblos could not place: ${a.settles.map((x) => `row ${x.row} may be its ${x.title ? `“${x.title}”` : 'line with no title'}`).join(', ')}. ${a.settles.length === 1 ? 'That row counts' : 'Those rows count'} from this invoice either way.` : '';
   if (a.more) return `Does this invoice hold the one that came by mail on ${day}? Its ${a.more} other ${a.more === 1 ? 'copy counts' : 'copies count'} either way.${unplaced}`;
   if (a.part) return `Is this invoice part of the one that came by mail on ${day}?${unplaced}`;
   return `Is this the invoice that came by mail on ${day}?${unplaced}`;

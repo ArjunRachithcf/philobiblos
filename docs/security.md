@@ -195,7 +195,9 @@ it, and `apps/server/test/env.test.ts` fails once the version says 0.2):
   defaults (`/data`, `/keys`, `/work`, `0.0.0.0:8080`) are applied after the old names, never as the Dockerfile's `ENV`:
   an `ENV PHILOBIBLOS_DATA_DIR=/data` would win over a household's `SHELF_DATA_DIR` and open an empty database elsewhere.
 - **The sealing key and the keys folder (upgrade note, philobiblos#33).** `PHILOBIBLOS_KEYS_DIR` set together with an
-  old `SHELF_SEALING_KEY` or `SHELF_SEALING_KEY_FILE` is refused at start, with a message naming both: keep one. The old
+  old `SHELF_SEALING_KEY` or `SHELF_SEALING_KEY_FILE` that would be read (no `PHILOBIBLOS_SEALING_KEY` or
+  `PHILOBIBLOS_SEALING_KEY_FILE` set: with one, the new key is the key and the old name is ignored, with the warning) is
+  refused at start, with a message naming both: keep one. The old
   key would still be the key, while the new folder looked like its home; once the old name went, standalone would make a
   fresh `sealing.key` in that folder and the delivery address and the mailbox's tokens would no longer open. Nothing is
   made when it refuses. To keep the key you have, leave out `PHILOBIBLOS_KEYS_DIR` and rename the old name to

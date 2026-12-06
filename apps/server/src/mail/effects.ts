@@ -507,8 +507,8 @@ function fullest<T extends { o: Overlap | null }>(cs: T[]): (T & { o: Overlap })
 /** A bookshop's invoice mail that a typed or imported one may be (`maybeMailed`): how they overlap, and its books' total. */
 export interface MailedInvoice {
   key: string; seenAt: string; date: string | null; day: string | null; number: string | null; overlap: Overlap; totalC: number;
-  /** The mail's unplaced lines the entry's lines may be (philobiblos#70): `line` the mail line's place, `at` the entry line's, and its copies. */
-  settles: { line: number; at: number; qty: number }[];
+  /** The mail's unplaced lines the entry's lines may be (philobiblos#70): `line` the mail line's place, `at` the entry line's, its copies, and the title the mail gives it (as parsed and kept). */
+  settles: { line: number; at: number; qty: number; title: string | null }[];
 }
 
 /**
@@ -536,9 +536,10 @@ export function maybeMailed(tx: Tx, e: { number: string | null; lines: Part[] },
     return { r, mail, o: mail ? overlap(mail, e.lines) : null };
   }));
   if (!best) return null;
-  const p = JSON.parse(best.r.parsedJson ?? '{}') as { date?: unknown; day?: unknown; invoiceNumber?: unknown };
+  const p = JSON.parse(best.r.parsedJson ?? '{}') as { date?: unknown; day?: unknown; invoiceNumber?: unknown; lines?: unknown };
   const str = (v: unknown) => (typeof v === 'string' ? v : null);
-  const settles = best.o.wild.map((w) => ({ line: best.mail![w.earlier]!.index, at: w.later, qty: best.mail![w.earlier]!.qty }));
+  const titleAt = (i: number) => (Array.isArray(p.lines) && p.lines[i] && typeof p.lines[i] === 'object' ? str((p.lines[i] as { title?: unknown }).title) : null);
+  const settles = best.o.wild.map((w) => { const m = best.mail![w.earlier]!; return { line: m.index, at: w.later, qty: m.qty, title: titleAt(m.index) }; });
   return { key: best.r.messageId, seenAt: best.r.seenAt, date: str(p.date), day: str(p.day), number: str(p.invoiceNumber), overlap: best.o, totalC: best.mail!.reduce((n, l) => n + l.totalC, 0), settles };
 }
 
