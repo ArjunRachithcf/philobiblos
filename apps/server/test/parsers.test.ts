@@ -624,6 +624,11 @@ describe('philobiblos#15: the round-3 nits', () => {
     expect(classify('x@quillmere.example', 'Ihre Quillmere-Rechnung Nr. 1234​5678')).toEqual({ kind: 'invoice', number: '12345678' });
     expect(classify('x@quillmere.example', 'Ihre Quillmere-Rechnung Nr. 12345678​')).toEqual({ kind: 'invoice', number: '12345678' });
     expect(classify('x@quillmere.example', 'Wir bearbeiten Ihre Bestellung (4400⁠124)')).toEqual({ kind: 'click_collect', number: '4400124' });
+    // Invisible characters outside \p{Cf} too (philobiblos#72).
+    for (const c of ['\u034F', '\u3164', '\uFFA0', '\uFE0F', '\u{E0100}', '\u180B']) {
+      expect(classify('x@quillmere.example', `Ihre Quillmere-Rechnung Nr. 1234${c}5678`), JSON.stringify(c)).toEqual({ kind: 'invoice', number: '12345678' });
+      expect(classify('x@quillmere.example', `Ihre Quill${c}mere-Rechnung Nr. 12345678${c}`), JSON.stringify(c)).toEqual({ kind: 'invoice', number: '12345678' });
+    }
   });
 
   it('an invoice row read whole but for its EAN is kept as eanUnreadable (with or without a Total), counted, never matched', async () => {

@@ -1,9 +1,10 @@
 // Bookshops are data (philobiblos#27): connectors/<id>/connector.yaml, read strictly, matched in linear time, and
 // counting for nothing until an admin enables one (with a fresh sign-in) for the version of its file they read. Every
 // connector and mail here is invented. Each guard has a test that fails when the guard is removed.
-import { lstatSync, mkdirSync, mkdtempSync, readFileSync, symlinkSync, writeFileSync } from 'node:fs';
+import { existsSync, lstatSync, mkdirSync, mkdtempSync, readFileSync, statSync, symlinkSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
-import { join } from 'node:path';
+import { dirname, join, relative, resolve as resolvePath } from 'node:path';
+import { fileURLToPath } from 'node:url';
 import { eq } from 'drizzle-orm';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import { CONNECTOR_SCHEMA } from '@philobiblos/contracts/connector';
@@ -11,7 +12,7 @@ import { buildApp } from '../src/app';
 import { loadConfig } from '../src/config';
 import { ConnectorError, enabledConnectors, orderAddress, setConnector, shopHosts } from '../src/connectors/enabled';
 import { CONNECTOR_LIMITS, loadConnectors, readConnector, registry, type LoadedConnector } from '../src/connectors/load';
-import { alternation, amountFinder, amountReader, amountTest, contains, startsWith, subjectMatcher } from '../src/connectors/text';
+import { alternation, amountFinder, amountReader, amountTest, contains, fold, startsWith, subjectMatcher } from '../src/connectors/text';
 import { openDb } from '../src/db/open';
 import * as t from '../src/db/schema';
 import { refreshMail } from '../src/mail/job';
@@ -73,6 +74,15 @@ describe('a connector is data, read strictly', () => {
     ['a zero-width joiner in a summary word', () => edited('rechnungsbetrag,', '"rechnungs\\u200Dbetrag",'), /schema/],
     ['a word joiner in a money symbol', () => edited('before: [CHF, Fr.]', 'before: [CHF, "Fr\\u2060."]'), /schema/],
     ['a left-to-right mark in a subject template', () => edited("subjects: ['Ihre Quillmere-Rechnung Nr. {number}',", 'subjects: ["Ihre Quillmere-Rechnung\\u200E Nr. {number}",'), /schema/],
+    ['a left-to-right mark after the number in a subject template', () => edited("subjects: ['Ihre Quillmere-Rechnung Nr. {number}',", 'subjects: ["Ihre Quillmere-Rechnung Nr. {number}\\u200E",'), /schema/],
+    // Invisible characters outside \p{Cf} (philobiblos#72): every default-ignorable code point, one test a family.
+    ['a combining grapheme joiner in a phrase', () => edited('confirm_phrases: [we have now ordered]', 'confirm_phrases: ["we have\\u034Fnow ordered"]'), /schema/],
+    ['a Hangul filler in a word', () => edited('by: von', 'by: "v\\u3164on"'), /schema/],
+    ['a halfwidth Hangul filler in its name', () => edited('name: Quillmere Books', 'name: "Quillmere\\uFFA0Books"'), /schema/],
+    ['a variation selector in a money symbol', () => edited('before: [CHF, Fr.]', 'before: [CHF, "Fr\\uFE0F."]'), /schema/],
+    ['a variation selector from the supplement in a summary word', () => edited('rechnungsbetrag,', '"rechnungs\\U000E0100betrag",'), /schema/],
+    ['a Mongolian free variation selector in a subject template', () => edited("subjects: ['Ihre Quillmere-Rechnung Nr. {number}',", 'subjects: ["Ihre Quillmere\\u180B-Rechnung Nr. {number}",'), /schema/],
+    ['a default-ignorable after the number in a subject template', () => edited("subjects: ['Ihre Quillmere-Rechnung Nr. {number}',", 'subjects: ["Ihre Quillmere-Rechnung Nr. {number}\\u3164",'), /schema/],
     // A signing domain must be aligned with one of its mail domains (relaxed: the same organizational domain), or its
     // signature could never count for the shop's From: a shared sending service's domain would let its customers forge it.
     ['a signing domain not aligned with any of its mail domains', () => edited('  domains: [quillmere.example]', '  domains: [quillmere.example]\n  dkim_domains: [quillmere.example, mailer.example]'), /signing domain mailer\.example is not aligned/],
@@ -152,12 +162,26 @@ describe('a connector is data, read strictly', () => {
   });
 
   it('the loader does not load the mail verifier: domain alignment is a shared module (philobiblos#38)', () => {
-    // A type-only import is erased; any other reference to mail/ (an import, an export from, a dynamic import, in any
-    // quotes) loads the verifier with the loader. Checked in the loader and in the module it now takes alignment from.
-    for (const f of ['../src/connectors/load.ts', '../src/net/domains.ts']) {
-      const source = readFileSync(new URL(f, import.meta.url), 'utf8').replace(/^import type [^;]*;$/gm, '');
-      expect(source, f).not.toMatch(/['"`](?:\.\.?\/)+mail\//);
-    }
+    // Every module the loader loads, followed through its own imports (philobiblos#72): none is under src/mail/, however
+    // its path is written ('../connectors/../mail/verify' too). A type-only import is erased; any other reference (an
+    // import, an export from, a dynamic import, in any quotes) loads the module. Packages are not followed.
+    const src = fileURLToPath(new URL('../src/', import.meta.url));
+    const seen = new Set<string>();
+    const walk = (file: string) => {
+      if (seen.has(file)) return;
+      seen.add(file);
+      const source = readFileSync(file, 'utf8').replace(/^import type [^;]*;$/gm, '').replace(/^export type \{[^}]*\} from [^;]*;$/gm, '');
+      for (const m of source.matchAll(/(?:\bfrom\s*|\bimport\s*\(\s*|^\s*import\s*)(['"`])(\.{1,2}\/[^'"`]*)\1/gm)) {
+        const to = resolvePath(dirname(file), m[2]!);
+        const ts = [to, `${to}.ts`, join(to, 'index.ts')].find((c) => existsSync(c) && statSync(c).isFile());
+        expect(ts, `${relative(src, file)} imports ${m[2]}`).toBeDefined();
+        walk(ts!);
+      }
+    };
+    walk(join(src, 'connectors', 'load.ts'));
+    const loaded = [...seen].map((f) => relative(src, f));
+    expect(loaded).toContain('net/domains.ts');
+    expect(loaded.filter((f) => f.startsWith('mail/'))).toEqual([]);
     expect(relaxedAligned('mail.quillmere.example', 'quillmere.example')).toBe(true);
     expect(relaxedAligned('Mail.Quillmere.Example', 'quillmere.example')).toBe(true);
     expect(relaxedAligned('quillmere.example.evil.example', 'quillmere.example')).toBe(false);
@@ -167,33 +191,49 @@ describe('a connector is data, read strictly', () => {
   });
 });
 
+describe('fold drops every invisible character, so none hides a connector\'s words in a mail (philobiblos#72)', () => {
+  it.each([
+    ['a zero-width space (Cf)', '\u200B'], ['a combining grapheme joiner', '\u034F'], ['a Hangul filler', '\u3164'], ['a halfwidth Hangul filler', '\uFFA0'],
+    ['a variation selector', '\uFE0F'], ['a variation selector from the supplement', '\u{E0100}'], ['a Mongolian free variation selector', '\u180B'],
+  ])('%s', (_n, c) => {
+    expect(fold(`we have${c} now or${c}dered`)).toBe('we have now ordered');
+    expect(contains(['we have now ordered'])(fold(`We have now or${c}dered your books`))).toBe(true);
+    expect(startsWith(['gesamt*'])(fold(`Ge${c}samtbetrag 19.90`))).toBe(true);
+  });
+});
+
 describe('a connector\'s words are matched in linear time', () => {
   const HUGE = 1 << 20;
+  // From 16 KB up to the megabyte, four times larger each step: a match that is not linear fails at a small size, where
+  // it still ends, rather than hanging on the megabyte (Vitest cannot stop synchronous code; philobiblos#72).
+  const SIZES = [1 << 14, 1 << 16, 1 << 18, HUGE];
   const LINEAR_BOUND_MS = 3000;
   // Words chosen to make a backtracking pattern slow, were they patterns: they are literals here.
   const nasty = ['(a+)+$', 'a'.repeat(59) + 'b', '.*.*.*=.*', 'a?'.repeat(20) + 'a'.repeat(20)];
   it.each([
-    ['contains', () => { const f = contains(nasty); return () => f('a'.repeat(HUGE)); }],
-    ['startsWith (with a prefix word)', () => { const f = startsWith([...nasty.slice(0, 2), 'aaaa*']); return () => f('a'.repeat(HUGE) + '!'); }],
-    ['a subject template', () => { const f = subjectMatcher(`${'a'.repeat(50)} {number} ${'a'.repeat(50)}`); return () => f(`${'a'.repeat(50)} ${'1 '.repeat(HUGE / 2)}x`); }],
-    ['amounts', () => { const f = amountFinder({ before: ['CHF', 'a.a'], after: ['CHF'] }, 2); return () => f('1.1'.repeat(HUGE / 3) + 'a.a 1'); }],
+    ['contains', (n: number) => { const f = contains(nasty); return () => f('a'.repeat(n)); }],
+    ['startsWith (with a prefix word)', (n: number) => { const f = startsWith([...nasty.slice(0, 2), 'aaaa*']); return () => f('a'.repeat(n) + '!'); }],
+    ['a subject template', (n: number) => { const f = subjectMatcher(`${'a'.repeat(50)} {number} ${'a'.repeat(50)}`); return () => f(`${'a'.repeat(50)} ${'1 '.repeat(n / 2)}x`); }],
+    ['amounts', (n: number) => { const f = amountFinder({ before: ['CHF', 'a.a'], after: ['CHF'] }, 2); return () => f('1.1'.repeat(n / 3) + 'a.a 1'); }],
     ...[0, 2, 3].flatMap((d) => [
-      [`amounts with ${d} decimals, grouped`, () => { const f = amountFinder({ before: ['JPY'], after: ['JPY'] }, d); return () => f('1,111'.repeat(HUGE / 5) + ' JPY'); }],
-      [`amounts with ${d} decimals, symbols and digits`, () => { const f = amountFinder({ before: ['JPY'], after: ['JPY'] }, d); return () => f('JPY 1'.repeat(HUGE / 5) + '.'); }],
-      [`amounts with ${d} decimals, points and apostrophes`, () => { const f = amountFinder({ before: ['JPY'], after: ['JPY'] }, d); return () => f("1'1.".repeat(HUGE / 4) + ' JPY'); }],
-    ] as [string, () => () => unknown][]),
-    ...[0, 2, 3].map((d) => [`amounts with ${d} decimals, a decimal mark and space groups`, () => {
+      [`amounts with ${d} decimals, grouped`, (n: number) => { const f = amountFinder({ before: ['JPY'], after: ['JPY'] }, d); return () => f('1,111'.repeat(n / 5) + ' JPY'); }],
+      [`amounts with ${d} decimals, symbols and digits`, (n: number) => { const f = amountFinder({ before: ['JPY'], after: ['JPY'] }, d); return () => f('JPY 1'.repeat(n / 5) + '.'); }],
+      [`amounts with ${d} decimals, points and apostrophes`, (n: number) => { const f = amountFinder({ before: ['JPY'], after: ['JPY'] }, d); return () => f("1'1.".repeat(n / 4) + ' JPY'); }],
+    ] as [string, (n: number) => () => unknown][]),
+    ...[0, 2, 3].map((d) => [`amounts with ${d} decimals, a decimal mark and space groups`, (n: number) => {
       const f = amountFinder({ before: ['JPY'], after: ['JPY'], decimal: ',', groups: [' ', '.'] }, d);
-      return () => f('1 111\u00a0'.repeat(HUGE / 6) + '1.1 JPY');
-    }] as [string, () => () => unknown]),
-  ])('%s, on a megabyte of hostile text', (_n, make) => {
+      return () => f('1 111\u00a0'.repeat(n / 6) + '1.1 JPY');
+    }] as [string, (n: number) => () => unknown]),
+  ])('%s, on up to a megabyte of hostile text', (_n, make) => {
     // A linear match takes some 70 ms here on 16 cores; a backtracking one on a megabyte takes minutes (even a quadratic
     // one is ~10^12 steps). So the bound is loose, 3 s, for a slow and loaded 2-core runner with a GC pause
     // (philobiblos#38): it still tells the two apart, and never fails a linear match.
-    const run = make();
-    const t0 = performance.now();
-    run();
-    expect(performance.now() - t0).toBeLessThan(LINEAR_BOUND_MS);
+    for (const n of SIZES) {
+      const run = make(n);
+      const t0 = performance.now();
+      run();
+      expect(performance.now() - t0, `${n} characters`).toBeLessThan(LINEAR_BOUND_MS);
+    }
   });
 
   it('amounts in the connector\'s currency\'s decimals (philobiblos#62): none, two or three, of any size up to the ceiling', () => {
