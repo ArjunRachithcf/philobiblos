@@ -295,6 +295,14 @@ describe('matching lines to books', () => {
     expect(monthOfSubject('AW: Re: Book order, November 2026')).toBe('2026-11');
     expect(monthOfSubject('Book order November 2026')).toBeNull();
   });
+  it('a subject that names two months, in two languages or one, names none (philobiblos#68)', () => {
+    expect(monthOfSubject('Buchbestellung, Mai 2026 / Book order, June 2026')).toBeNull();
+    expect(monthOfSubject('Book order, June 2026 / Buchbestellung, Mai 2026')).toBeNull();
+    expect(monthOfSubject('Re: Book order, May 2026 / Book order, June 2026')).toBeNull();
+    // The same month twice, or in both languages, is still that month.
+    expect(monthOfSubject('Re: Book order, June 2026 / Buchbestellung, Juni 2026')).toBe('2026-06');
+    expect(monthOfSubject('Re: Book order, June 2026 (Book order, June 2026)')).toBe('2026-06');
+  });
 });
 
 describe('effects, only from verified mail', () => {
@@ -326,6 +334,13 @@ describe('effects, only from verified mail', () => {
   it('a quote that names another month, or none, ties to no order: nothing changes, every line to the Inbox', async () => {
     const db = world();
     await run(db, fakeBox([{ uid: 1, raw: await signed(message({ id: 'q2', subject: 'Re: Book order, December 2026', body: QUOTE })) }]));
+    expect(order(db)).toMatchObject({ status: 'drafted', quotedC: null, mailThreadRef: null });
+    expect(unmatchedLines(db)).toHaveLength(4);
+  });
+
+  it('a shop-signed quote with no thread whose subject names two languages\' months ties to no order (philobiblos#68)', async () => {
+    const db = world();
+    await run(db, fakeBox([{ uid: 1, raw: await signed(message({ id: 'q68', subject: 'Re: Buchbestellung, Oktober 2026 / Book order, November 2026', body: QUOTE })) }]));
     expect(order(db)).toMatchObject({ status: 'drafted', quotedC: null, mailThreadRef: null });
     expect(unmatchedLines(db)).toHaveLength(4);
   });
