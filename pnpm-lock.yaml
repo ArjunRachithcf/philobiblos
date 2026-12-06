@@ -243,8 +243,8 @@ importers:
         specifier: 4.2.0
         version: 4.2.0
       tldts:
-        specifier: 7.4.19
-        version: 7.4.19
+        specifier: 7.6.4
+        version: 7.6.4
       ulid:
         specifier: 3.0.2
         version: 3.0.2
@@ -2449,8 +2449,15 @@ packages:
   tldts-core@7.5.3:
     resolution: {integrity: sha512-G9K/M0Ah+U22clAb1r0fYNheSysv7Y6OAIundzKcFQx5jBgPId3CnFl44sAGGqJA+lUXMOrREFXHX1lrtEApdA==}
 
+  tldts-core@7.6.4:
+    resolution: {integrity: sha512-QywQ9lgQyZMuc3NVlqmuxHOhlwirSdvgD/vDLvX8dZYcYgy1cdri5rY/TXDHcF4J3VBSdJLcJNIJI6zGJ7jE+w==}
+
   tldts@7.4.19:
     resolution: {integrity: sha512-48dH6aSpQnpbzDUc4vIQZ1VjB8tkK+e8c1yx05/SZK+rkssgjEOlxDd/yU8/a4vGYQ9vRgJr9dwMq9TJ0b3X2Q==}
+    hasBin: true
+
+  tldts@7.6.4:
+    resolution: {integrity: sha512-wp+ZdvQyov404xynNcjbXoJyeGM28W/aCwMmry/rJ+Y0SsObukJYkWwuxWGbNpIjeqMaEbNUtXPNtPPfI5cTFA==}
     hasBin: true
 
   toad-cache@3.7.4:
@@ -4508,9 +4515,15 @@ snapshots:
 
   tldts-core@7.5.3: {}
 
+  tldts-core@7.6.4: {}
+
   tldts@7.4.19:
     dependencies:
       tldts-core: 7.5.3
+
+  tldts@7.6.4:
+    dependencies:
+      tldts-core: 7.6.4
 
   toad-cache@3.7.4: {}
 
