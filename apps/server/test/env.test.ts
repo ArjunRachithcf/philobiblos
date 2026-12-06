@@ -93,6 +93,16 @@ describe('SHELF_* (until 0.2.0)', () => {
       expect(said[0]).toContain('read SHELF_IMAP_PASSWORD_FILE, SHELF_SEALING_KEY_FILE as');
       expect(said[0]).not.toContain('ignored');
       expect(loadConfig({ PHILOBIBLOS_SEALING_KEY: blank, SHELF_SEALING_KEY_FILE: '/old/sealing.key' }).sealingKey).toEqual({ file: '/old/sealing.key', create: false });
+      // Two old names of one setting and a blank new one, in either order: the old ones are the setting, never a new
+      // database or key.
+      const dbNames = { PHILOBIBLOS_DB_FILE: blank, SHELF_DB_FILE: '/srv/d/x.sqlite', SHELF_DATA_DIR: '/srv/d' };
+      const keyNames = { PHILOBIBLOS_SEALING_KEY_FILE: blank, SHELF_SEALING_KEY: SECRET, SHELF_SEALING_KEY_FILE: '/old/sealing.key' };
+      for (const order of [(o: Record<string, string>) => o, (o: Record<string, string>) => Object.fromEntries(Object.entries(o).reverse())]) {
+        expect(loadConfig(order(dbNames))).toMatchObject({ dataDir: '/srv/d', dbFile: '/srv/d/x.sqlite' });
+        expect(loadConfig(order({ PHILOBIBLOS_DB_FILE: blank, SHELF_DATA_DIR: '/srv/d' }))).toMatchObject({ dataDir: '/srv/d', dbFile: '/srv/d/shelf.sqlite' });
+        expect(loadConfig(order(keyNames)).sealingKey).toEqual({ value: SECRET });
+        expect(loadConfig(order({ PHILOBIBLOS_SEALING_KEY: blank, PHILOBIBLOS_SEALING_KEY_FILE: blank, SHELF_SEALING_KEY_FILE: '/old/sealing.key' })).sealingKey).toEqual({ file: '/old/sealing.key', create: false });
+      }
       // An old name of white space only is read from no more than an empty one.
       expect(resolveEnv({ SHELF_DATA_DIR: blank, PHILOBIBLOS_IN_IMAGE: '1' }, () => {}).PHILOBIBLOS_DATA_DIR).toBe('/data');
     }
