@@ -8,7 +8,7 @@ import { join } from 'node:path';
 import { eq } from 'drizzle-orm';
 import { afterEach, describe, expect, it } from 'vitest';
 import { fakeModel, type Model, type ModelRequest } from '@philobiblos/ai';
-import { AiJobs } from '../src/ai/jobs';
+import { AiJobs, PER_RUN } from '../src/ai/jobs';
 import { AiBudget, inputKey } from '../src/ai/run';
 import { loadConfig } from '../src/config';
 import type { Db } from '../src/db/open';
@@ -152,6 +152,38 @@ describe('data minimisation and private_to, per job', () => {
     expect(m.requests[0]!.images).toEqual([]);
     const it = listInbox(db, 'p_alex', 'shared').items.find((x) => x.id === `s_${ULID(3)}`)!;
     expect(it.share?.aiNote).toMatch(/caption only/);
+  });
+});
+
+describe('a share is read only while its sharer is an adult (philobiblos#26)', () => {
+  const shareOf = (db: Db, n: number, personId: string, caption = `cap ${n}`) =>
+    db.insert(t.share).values({ id: ULID(100 + n), personId, caption, status: 'done', createdAt: new Date(Date.now() - (1000 - n) * 1000).toISOString() }).run();
+
+  it('a sharer who has since become a kid: their shares wait, unread, and take no one else\'s place in a run', async () => {
+    const { db, cfg } = setup();
+    // Sam shared as an adult, then became a kid; Alex shared as many.
+    for (let i = 0; i < PER_RUN.shares; i++) { shareOf(db, i, 'p_sam', `SAM-SHARE ${i}`); shareOf(db, 50 + i, 'p_alex'); }
+    db.update(t.person).set({ role: 'kid', birthYear: 2016 }).where(eq(t.person.id, 'p_sam')).run();
+    const m = model();
+    await jobs(db, cfg, m).readShares();
+    expect(sent(m)).not.toContain('SAM-SHARE');
+    expect(m.requests.filter((r) => r.job === 'extractTitles')).toHaveLength(PER_RUN.shares);
+    expect(db.select().from(t.share).where(eq(t.share.personId, 'p_sam')).all().every((r) => r.foundJson === null && r.aiReadAt === null)).toBe(true);
+    // An adult again: theirs are read.
+    db.update(t.person).set({ role: 'adult', birthYear: null }).where(eq(t.person.id, 'p_sam')).run();
+    await jobs(db, cfg, m).readShares();
+    expect(sent(m)).toContain('SAM-SHARE');
+  });
+
+  it('a sharer who becomes a kid during a run: their next share in it is not read', async () => {
+    const { db, cfg } = setup();
+    shareOf(db, 1, 'p_sam', 'SAM-FIRST');
+    shareOf(db, 2, 'p_sam', 'SAM-SECOND');
+    const m = model({ extractTitles: () => { db.update(t.person).set({ role: 'kid', birthYear: 2016 }).where(eq(t.person.id, 'p_sam')).run(); return { books: [] }; } });
+    await jobs(db, cfg, m).readShares();
+    expect(m.requests.filter((r) => r.job === 'extractTitles')).toHaveLength(1);
+    expect(sent(m)).toContain('SAM-FIRST');
+    expect(sent(m)).not.toContain('SAM-SECOND');
   });
 });
 

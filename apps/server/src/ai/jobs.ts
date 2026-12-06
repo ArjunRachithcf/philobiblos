@@ -17,7 +17,7 @@ import { holdsTakeaways, type Model } from '@philobiblos/ai';
 import type { Config } from '../config';
 import type { Db } from '../db/open';
 import * as t from '../db/schema';
-import { household } from '../household/people';
+import { getPerson, household } from '../household/people';
 import { SealError, sealingKey, unseal } from '../household/sealed';
 import type { Outcome } from '../jobs/books';
 import { counts, countedTags, fromAi } from '../knowledge/tags';
@@ -85,7 +85,9 @@ function fairShares(db: Db, since: string, day: string): (typeof t.share.$inferS
          used_t AS (SELECT token_id, count(*) AS n FROM share WHERE ai_read_at >= ${day} AND token_id IS NOT NULL GROUP BY token_id),
          unread AS (SELECT id, person_id, token_id, created_at,
                  row_number() OVER (PARTITION BY token_id ORDER BY created_at, id) AS rt
-               FROM share WHERE status = 'done' AND found_json IS NULL AND created_at > ${since}),
+               FROM share WHERE status = 'done' AND found_json IS NULL AND created_at > ${since}
+                 -- A share is read only while its sharer is an adult: one who has since become a kid waits (philobiblos#26).
+                 AND person_id IN (SELECT id FROM person WHERE role <> 'kid')),
          -- Within its token's reads left first, then ranked per person among those.
          by_token AS (SELECT unread.* FROM unread LEFT JOIN used_t ON used_t.token_id = unread.token_id
                WHERE unread.token_id IS NULL OR unread.rt <= ${SHARE_AI.perToken} - coalesce(used_t.n, 0)),
@@ -140,6 +142,9 @@ export class AiJobs {
     let n = 0;
     for (const r of rows) {
       if (spent.has(`p:${r.personId}`) || (r.tokenId && spent.has(`t:${r.tokenId}`))) continue;
+      // The sharer's role now, not when they shared or when this run chose it: a kid's share is never read.
+      const sharer = getPerson(this.db, r.personId);
+      if (!sharer || sharer.role === 'kid') continue;
       // Checked again here (fairShares chose within the caps; this is the guard).
       if (readToday(eq(t.share.personId, r.personId)) >= SHARE_AI.perPerson || (r.tokenId && readToday(eq(t.share.tokenId, r.tokenId)) >= SHARE_AI.perToken)) continue;
       const kept = (JSON.parse(r.mediaJson) as { path: string; at?: number }[]).slice(0, 30);
