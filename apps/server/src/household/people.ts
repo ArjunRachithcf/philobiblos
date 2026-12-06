@@ -147,7 +147,9 @@ export function becameKid(db: Db, id: string): void {
 
 /**
  * A kid who is an adult again: the themes they picked themselves before are theirs again. One the kid's adults picked
- * meanwhile under the same key gives way to theirs (the same theme: their own row is kept).
+ * meanwhile under the same key gives way to theirs (the same theme: their own row is kept); the adults' other picks stay.
+ * This may leave them over the 60-theme cap (their own and the adults' together): nothing is lost, and picking more is
+ * refused until they are under it again.
  */
 export function becameAdult(db: Db, id: string): void {
   const hidden = db.select({ key: t.theme.key }).from(t.theme).where(and(eq(t.theme.personId, id), eq(t.theme.hidden, 1))).all().map((r) => r.key);

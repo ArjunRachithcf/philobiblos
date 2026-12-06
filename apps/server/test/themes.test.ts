@@ -314,6 +314,38 @@ describe('a person\'s themes are theirs', () => {
     expect((await call(alex, 'GET', '/people/p_sam/first-visit')).statusCode).toBe(404);
   });
 
+  it('kid -> adult -> kid: the adults\' picks are kept and stay visible; a theme the person renamed is theirs and hidden', async () => {
+    const { call, as, db } = await app();
+    const alex = as('p_alex');
+    const courage = (await call(alex, 'POST', '/people/p_kid1/themes', { starter: 'courage' })).json().id;
+    const friendship = (await call(alex, 'POST', '/people/p_kid1/themes', { starter: 'friendship' })).json().id;
+    const shared = (await call(alex, 'POST', '/people/p_kid1/themes', { name: 'Boats' })).json().id;
+    expect((await call(alex, 'PATCH', '/people/p_kid1', { role: 'adult' })).statusCode).toBe(200);
+    const kid1 = as('p_kid1');
+    // an adult now: every theme the adults picked is still theirs
+    expect(db.select().from(t.theme).where(eq(t.theme.personId, 'p_kid1')).all().map((r) => r.id).sort()).toEqual([courage, friendship, shared].sort());
+    // they rename one in private, and pick one of their own
+    expect((await call(kid1, 'PATCH', `/ideas/${courage}`, { name: 'Private words of Kid 1' })).statusCode).toBe(200);
+    const own = (await call(kid1, 'POST', '/people/p_kid1/themes', { name: SECRET })).json().id;
+    // a kid again: the renamed one and their own are hidden; the adults' other picks stay visible
+    expect((await call(alex, 'PATCH', '/people/p_kid1', { role: 'kid', birthYear: 2021 })).statusCode).toBe(200);
+    const fv = await call(alex, 'GET', '/people/p_kid1/first-visit');
+    expect(fv.json().themes.map((x: { id: string }) => x.id).sort()).toEqual([friendship, shared].sort());
+    expect(fv.body).not.toContain('Private words');
+    expect(fv.body).not.toContain(SECRET);
+    // an adult renaming a kid's theme to a hidden one's name meets no 409 (nothing tells it is there), and it stays the adults'
+    expect((await call(alex, 'PATCH', `/ideas/${shared}`, { name: SECRET })).statusCode).toBe(200);
+    expect(db.select().from(t.theme).where(eq(t.theme.id, shared)).get()).toMatchObject({ pickedBy: 'p_alex', hidden: 0 });
+    expect(db.select().from(t.theme).where(eq(t.theme.id, own)).get()).toMatchObject({ hidden: 1 });
+    expect(db.select().from(t.theme).where(eq(t.theme.id, courage)).get()).toMatchObject({ pickedBy: 'p_kid1', hidden: 1 });
+    // an adult once more: their own two are back, and the adults' picks with other keys are kept
+    expect((await call(alex, 'PATCH', '/people/p_kid1', { role: 'adult' })).statusCode).toBe(200);
+    const rows = db.select().from(t.theme).where(eq(t.theme.personId, 'p_kid1')).all();
+    expect(rows.map((r) => r.id).sort()).toEqual([courage, friendship, own].sort());
+    expect(rows.every((r) => r.hidden === 0)).toBe(true);
+    // (the adults' "Boats", renamed to the same name as their own, gave way to their own row: the same theme)
+  });
+
   it('HomersLab: a demotion to kid hides them (never deletes them), and they come back when the kid is an admin again', async () => {
     const { call, db } = await app(homerslab());
     const typed = (await call(hl('hl-sam', 'Sam', 'adult'), 'POST', '/people/p_sam/themes', { name: SECRET })).json().id;

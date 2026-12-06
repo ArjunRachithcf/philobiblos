@@ -232,8 +232,11 @@ export function editTheme(db: Db, viewerId: string, themeId: string, b: { name?:
     const key = starter ? `s:${starter}` : `t:${fold(name!)}`;
     const other = db.select({ id: t.theme.id }).from(t.theme).where(and(eq(t.theme.personId, v.owner.id), eq(t.theme.key, key), shown)).get();
     if (other && other.id !== themeId) throw new ThemeError(409, 'another of these themes has that name: merge into it instead');
-    db.update(t.theme).set({ key, starter, name }).where(eq(t.theme.id, themeId)).run();
-    return viewOf({ ...v.row, key, starter, name }, audience, language);
+    // Renamed by its own person, the words are theirs: it is hidden like their own picks if they become a kid (a kid's
+    // adults renaming one of the kid's keeps it the adults').
+    const pickedBy = v.owner.id === viewerId ? viewerId : v.row.pickedBy;
+    db.update(t.theme).set({ key, starter, name, pickedBy }).where(eq(t.theme.id, themeId)).run();
+    return viewOf({ ...v.row, key, starter, name, pickedBy }, audience, language);
   }
   if (b.mergeInto === themeId) throw new ThemeError(400, 'an idea cannot merge into itself');
   const into = typeof b.mergeInto === 'string' ? visibleTheme(db, viewerId, b.mergeInto) : undefined;
