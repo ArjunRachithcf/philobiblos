@@ -202,6 +202,14 @@ describe('the shop\'s order mails and invoices', () => {
     expect(htmlLines('a<br>b</p>c<brx>d<BR/>e')).toBe('a\nb\nc d\ne');
     expect(ownLines(`CHF 1.00 ${'x'.repeat(1001)}`)).toBeNull();
   });
+
+  it('the household\'s quoted request stays out when an invisible character splits its reply marker (philobiblos#72)', () => {
+    for (const c of ['\u200B', '\u034F', '\u3164', '\uFFA0', '\uFE0F', '\u{E0100}']) {
+      expect(ownLines(`Your books are ready.\n-----Orig${c}inal Message-----\nFrom: us\nThe Long Tide of Markets`), JSON.stringify(c)).toEqual(['Your books are ready.']);
+      expect(ownLines(`Your books are ready.\nOn Monday, a reader wr${c}ote:\nThe Long Tide of Markets`), JSON.stringify(c)).toEqual(['Your books are ready.']);
+      expect(ownLines(`Total CHF${c} 19.90`), JSON.stringify(c)).toEqual(['Total CHF 19.90']);
+    }
+  });
 });
 
 describe('amounts with the connector\'s currency\'s own decimals (philobiblos#62)', () => {
@@ -291,9 +299,26 @@ describe('matching lines to books', () => {
     expect(matchBook(books, { ean: null, title: 'Twin Title', author: 'Reed' })).toBeNull();
     expect(matchBook(books, { ean: null, title: 'Twin Title', author: 'Ada Reed' })).toBe('c');
   });
+  it('titles and names in another script: matched by their own letters, never all as one (philobiblos#86 review 2)', () => {
+    const cyr = [
+      { id: 'e', title: 'Война и мир', authors: ['Лев Толстой'], isbn13: null },
+      { id: 'f', title: 'Анна Каренина', authors: ['Лев Толстой'], isbn13: null },
+    ];
+    expect(matchBook(cyr, { ean: null, title: 'ВОЙНА И МИР', author: 'Толстой' })).toBe('e');
+    expect(matchBook(cyr, { ean: null, title: 'Анна Каренина', author: 'Толстой, Лев' })).toBe('f');
+    expect(matchBook(cyr, { ean: null, title: 'Идиот', author: 'Толстой' })).toBeNull();
+  });
   it('the month a reply names, as Compose writes it', () => {
     expect(monthOfSubject('AW: Re: Book order, November 2026')).toBe('2026-11');
     expect(monthOfSubject('Book order November 2026')).toBeNull();
+  });
+  it('a subject that names two months, in two languages or one, names none (philobiblos#68)', () => {
+    expect(monthOfSubject('Buchbestellung, Mai 2026 / Book order, June 2026')).toBeNull();
+    expect(monthOfSubject('Book order, June 2026 / Buchbestellung, Mai 2026')).toBeNull();
+    expect(monthOfSubject('Re: Book order, May 2026 / Book order, June 2026')).toBeNull();
+    // The same month twice, or in both languages, is still that month.
+    expect(monthOfSubject('Re: Book order, June 2026 / Buchbestellung, Juni 2026')).toBe('2026-06');
+    expect(monthOfSubject('Re: Book order, June 2026 (Book order, June 2026)')).toBe('2026-06');
   });
 });
 
@@ -326,6 +351,13 @@ describe('effects, only from verified mail', () => {
   it('a quote that names another month, or none, ties to no order: nothing changes, every line to the Inbox', async () => {
     const db = world();
     await run(db, fakeBox([{ uid: 1, raw: await signed(message({ id: 'q2', subject: 'Re: Book order, December 2026', body: QUOTE })) }]));
+    expect(order(db)).toMatchObject({ status: 'drafted', quotedC: null, mailThreadRef: null });
+    expect(unmatchedLines(db)).toHaveLength(4);
+  });
+
+  it('a shop-signed quote with no thread whose subject names two languages\' months ties to no order (philobiblos#68)', async () => {
+    const db = world();
+    await run(db, fakeBox([{ uid: 1, raw: await signed(message({ id: 'q68', subject: 'Re: Buchbestellung, Oktober 2026 / Book order, November 2026', body: QUOTE })) }]));
     expect(order(db)).toMatchObject({ status: 'drafted', quotedC: null, mailThreadRef: null });
     expect(unmatchedLines(db)).toHaveLength(4);
   });
@@ -624,6 +656,11 @@ describe('philobiblos#15: the round-3 nits', () => {
     expect(classify('x@quillmere.example', 'Ihre Quillmere-Rechnung Nr. 1234​5678')).toEqual({ kind: 'invoice', number: '12345678' });
     expect(classify('x@quillmere.example', 'Ihre Quillmere-Rechnung Nr. 12345678​')).toEqual({ kind: 'invoice', number: '12345678' });
     expect(classify('x@quillmere.example', 'Wir bearbeiten Ihre Bestellung (4400⁠124)')).toEqual({ kind: 'click_collect', number: '4400124' });
+    // Invisible characters outside \p{Cf} too (philobiblos#72).
+    for (const c of ['\u034F', '\u3164', '\uFFA0', '\uFE0F', '\u{E0100}', '\u180B']) {
+      expect(classify('x@quillmere.example', `Ihre Quillmere-Rechnung Nr. 1234${c}5678`), JSON.stringify(c)).toEqual({ kind: 'invoice', number: '12345678' });
+      expect(classify('x@quillmere.example', `Ihre Quill${c}mere-Rechnung Nr. 12345678${c}`), JSON.stringify(c)).toEqual({ kind: 'invoice', number: '12345678' });
+    }
   });
 
   it('an invoice row read whole but for its EAN is kept as eanUnreadable (with or without a Total), counted, never matched', async () => {

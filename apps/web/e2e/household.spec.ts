@@ -19,6 +19,13 @@ test('a new Philobiblos asks for its first admin', async ({ page }) => {
   done();
 });
 
+/** A Goodreads export: its own header, invented books (the review and notes are columns Philobiblos never reads). */
+const GOODREADS = [
+  'Book Id,Title,Author,Author l-f,Additional Authors,ISBN,ISBN13,My Rating,Average Rating,Publisher,Binding,Number of Pages,Year Published,Original Publication Year,Date Read,Date Added,Bookshelves,Bookshelves with positions,Exclusive Shelf,My Review,Spoiler,Private Notes,Read Count,Owned Copies',
+  '1,"Harbour Lights of Quillmere","Ines Varga","Varga, Ines",,"=""""","=""""",4,3.9,Quillmere Press,Paperback,320,2019,2018,2025/03/14,2026/01/02,,,read,"A review",,"Notes",1,0',
+  '2,"Winter Atlas","Lena Paulsen","Paulsen, Lena",,"=""""","=""""",0,4.1,Quillmere Press,Hardcover,280,2021,2021,,2026/01/02,to-read,to-read (#1),to-read,,,,0,0',
+].join('\n');
+
 test('the setup link makes Alex the admin with a passkey, then the household is set up', async ({ page, browser }) => {
   test.slow(); // a long walk: the setup, the first visit, the household, a kid's first visit, join links, two devices
   const done = noForeignRequests(page, ORIGIN);
@@ -47,7 +54,20 @@ test('the setup link makes Alex the admin with a passkey, then the household is 
   await expect(page.getByRole('list', { name: 'Proposals' })).toContainText('History · taken');
   await expectAccessible(page, 'first visit, a sentence');
   await page.getByRole('button', { name: 'Next: books you have read' }).click();
-  await page.getByLabel('Title').fill('A Lantern for the Harbour');
+  // Imports (philobiblos#34 slice 6): a Goodreads export (its real header, invented rows), then pasted lines. This server
+  // lets nothing leave (serve.mjs: PHILOBIBLOS_EGRESS=off), so matching is local and a title alone waits in the Inbox.
+  const result = page.getByLabel('What the import did');
+  await page.getByLabel('The export or CSV file').setInputFiles({ name: 'goodreads_library_export.csv', mimeType: 'text/csv', buffer: Buffer.from(GOODREADS) });
+  await page.getByRole('button', { name: 'Import', exact: true }).click();
+  await expect(result).toContainText('Goodreads export: 2 books in your library');
+  await expect(result).toContainText('Open Library is off on this server');
+  await expect(result).toContainText(/Not read, and not kept: .*my review.*private notes/);
+  await expectAccessible(page, 'first visit, an import');
+  await page.getByRole('radio', { name: 'Paste' }).click();
+  await page.getByLabel('ISBNs or titles, one a line').fill('Untold Shores');
+  await page.getByRole('button', { name: 'Import', exact: true }).click();
+  await expect(result).toContainText('1 row named no book Philobiblos could tell');
+  await page.getByLabel('Title', { exact: true }).fill('A Lantern for the Harbour');
   await page.getByLabel('Author').fill('Ines Varga');
   await page.getByRole('button', { name: 'Mark it read' }).click();
   await expect(page.getByRole('list', { name: 'Marked read' })).toContainText('A Lantern for the Harbour · Ines Varga');
@@ -55,6 +75,18 @@ test('the setup link makes Alex the admin with a passkey, then the household is 
   await page.getByRole('button', { name: 'Done' }).click();
   await expect(page.getByRole('heading', { name: 'Household' })).toBeVisible();
   await expect(page.getByText('Alex (you)')).toBeVisible();
+  // The pasted title that named no book: in Alex's Inbox, added to the library as written
+  await page.getByRole('link', { name: 'Inbox' }).click();
+  await expect(page.getByRole('heading', { name: '1 book from your import not matched' })).toBeVisible();
+  await expectAccessible(page, 'inbox, an import\'s row');
+  await page.getByRole('button', { name: 'Add to the library: Untold Shores' }).click();
+  await expect(page.getByRole('heading', { name: '1 book from your import not matched' })).toHaveCount(0);
+  await page.getByRole('link', { name: 'Library' }).click();
+  await expect(page.getByText('Untold Shores', { exact: true }).first()).toBeVisible();
+  await expect(page.getByText('Harbour Lights of Quillmere', { exact: true }).first()).toBeVisible();
+  await page.getByRole('link', { name: 'Settings' }).click();
+  await expect(page.getByText('Nothing leaves this server: its operator turned outgoing requests off')).toBeVisible();
+  await page.goto('/household');
   // A household of one (ADR 0011): just you, no family parts, no one waiting
   await expect(page.getByRole('heading', { name: 'You', exact: true })).toBeVisible();
   await expect(page.getByText(/Just you for now/)).toBeVisible();

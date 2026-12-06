@@ -228,9 +228,38 @@ paths:
     post:
       tags: [library]
       operationId: addReadBook
-      summary: 'The first visit''s read books (imports come with slice 6): a book by its title (and author or ISBN when known), the household''s book of that name or a new one, marked read with no finished date; one read already is left as it is. Your own, and a kid''s; another adult''s is 404.'
+      summary: 'The first visit''s read books, one by one (imports: POST /people/{personId}/imports): a book by its title (and author or ISBN when known), the household''s book of that name or a new one, marked read with no finished date; one read already is left as it is. Your own, and a kid''s; another adult''s is 404.'
       requestBody: { required: true, content: { application/json: { schema: { type: object, required: [title], additionalProperties: false, properties: { title: { type: string, minLength: 1, maxLength: 300, description: 'at most 300 characters as sent, at least 1 once trimmed; one line, no control, bidi or default-ignorable characters' }, author: { type: [string, 'null'], maxLength: 200, description: 'as the title' }, isbn13: { type: [string, 'null'], pattern: '^97[89]\d{10}$' } } } } } }
       responses: { '401': { $ref: '#/components/responses/Unauthorized' }, '403': { $ref: '#/components/responses/Forbidden' }, '201': { description: Marked read, content: { application/json: { schema: { type: object, required: [book, reading], properties: { book: { $ref: '#/components/schemas/BookRef' }, reading: { $ref: '#/components/schemas/Reading' } } } } } }, '400': { description: Bad request, content: { application/json: { schema: { $ref: '#/components/schemas/Error' } } } }, '404': { description: 'No such person, or another adult', content: { application/json: { schema: { $ref: '#/components/schemas/Error' } } } } }
+  /people/{personId}/imports:
+    parameters: [{ name: personId, in: path, required: true, schema: { type: string } }]
+    post:
+      tags: [library]
+      operationId: importBooks
+      summary: 'The first visit''s import (ADR 0011, philobiblos#34 slice 6): a Goodreads or StoryGraph export, a CSV of title, author and ISBN (and a status, if it has one), or pasted ISBNs or titles, one a line. Rows the export marks read are read (with its finished day), currently-reading and to-read keep their status, and an import never lowers one. Nothing is owned unless `owned` ("I own these"), and then not a row the file says is not. A row that names no book the household has, and says too little to add one, is asked of Open Library (its ISBN or its title alone; only while an admin leaves it on: Settings bookData), in the background; one it cannot tell goes to your Inbox. Ideas from the books'' data are proposals, yours alone, counting nowhere until accepted. The CSV: at most 4,000,000 characters, 5,000 rows, 60 columns and 2,000 characters a cell it reads; the columns it does not read are named back and never kept. Your own, and a kid''s; another adult''s is 404. 10 an hour (429).'
+      requestBody: { required: true, content: { application/json: { schema: { type: object, minProperties: 1, maxProperties: 2, additionalProperties: false, properties: { csv: { type: string, maxLength: 4000000, description: 'the file''s text (UTF-8)' }, pasted: { type: string, maxLength: 200000, description: 'ISBNs or titles, one a line (at most 1,000)' }, owned: { type: boolean, description: 'I own these: every book of it owned, but a row the file says is not' } } } } } }
+      responses: { '401': { $ref: '#/components/responses/Unauthorized' }, '403': { $ref: '#/components/responses/Forbidden' }, '201': { description: 'Imported; `state: resolving` while Open Library is still asked', content: { application/json: { schema: { allOf: [ { $ref: '#/components/schemas/BookImport' }, { type: object, required: [ignoredColumns], properties: { ignoredColumns: { type: array, items: { type: string }, description: 'the file''s columns Philobiblos did not read (never kept)' } } } ] } } } }, '400': { description: 'Bad request: a file it cannot read whole, past a limit, not UTF-8, or not an export it knows', content: { application/json: { schema: { $ref: '#/components/schemas/Error' } } } }, '404': { description: 'No such person, or another adult', content: { application/json: { schema: { $ref: '#/components/schemas/Error' } } } }, '429': { description: 'Ten imports in an hour', content: { application/json: { schema: { $ref: '#/components/schemas/Error' } } } } }
+  /imports:
+    get:
+      tags: [library]
+      operationId: listImports
+      summary: 'Your own imports (for yourself and for kids), newest first, at most 20. Nobody else''s.'
+      responses: { '401': { $ref: '#/components/responses/Unauthorized' }, '403': { $ref: '#/components/responses/Forbidden' }, '200': { description: OK, content: { application/json: { schema: { type: object, required: [imports], properties: { imports: { type: array, items: { $ref: '#/components/schemas/BookImport' } } } } } } } }
+  /imports/{importId}:
+    parameters: [{ name: importId, in: path, required: true, schema: { type: string } }]
+    get:
+      tags: [library]
+      operationId: getImport
+      summary: 'One of your imports, with its books that have ideas to accept (withProposals). Anyone else''s is 404, as an unknown one.'
+      responses: { '401': { $ref: '#/components/responses/Unauthorized' }, '403': { $ref: '#/components/responses/Forbidden' }, '200': { description: OK, content: { application/json: { schema: { $ref: '#/components/schemas/BookImport' } } } }, '404': { description: No such import, content: { application/json: { schema: { $ref: '#/components/schemas/Error' } } } } }
+  /imports/{importId}/accept:
+    parameters: [{ name: importId, in: path, required: true, schema: { type: string } }]
+    post:
+      tags: [library]
+      operationId: acceptImport
+      summary: '"Accept all": every open idea of one of your imports proposed from its books'' data, or of one of its books (`bookId`), confirmed by you (a new name becomes an idea). They count from then on, like any confirmed idea. Anyone else''s import is 404.'
+      requestBody: { required: false, content: { application/json: { schema: { type: object, additionalProperties: false, properties: { bookId: { type: string, maxLength: 40 } } } } } }
+      responses: { '401': { $ref: '#/components/responses/Unauthorized' }, '403': { $ref: '#/components/responses/Forbidden' }, '200': { description: Accepted, content: { application/json: { schema: { type: object, required: [confirmed], properties: { confirmed: { type: integer } } } } } }, '400': { description: Bad request, content: { application/json: { schema: { $ref: '#/components/schemas/Error' } } } }, '404': { description: 'No such import, or no such book in it', content: { application/json: { schema: { $ref: '#/components/schemas/Error' } } } } }
   /people/{personId}/invites:
     parameters: [{ name: personId, in: path, required: true, schema: { type: string } }]
     post:
@@ -401,17 +430,17 @@ paths:
     get:
       tags: [inbox]
       operationId: getInbox
-      summary: 'What waits for a person: their own shares and AI suggestions (each person''s own), and the household''s mail that needs a person: lines that matched no book (notBook lines too), mail that failed closed or waits for the media worker, and mail that was not verified (one item for all of it: a count and the commonest reasons, nothing of any content). Decided and dismissed items drop out. Paged.'
-      parameters: [{ name: filter, in: query, schema: { enum: [all, ai, shared, mail] } }, { name: cursor, in: query, schema: { type: string, maxLength: 600 }, description: 'nextCursor of the page before' }, { name: limit, in: query, schema: { type: integer, minimum: 1, maximum: 100, default: 50 } }]
+      summary: 'What waits for a person: their own shares, AI suggestions and imports'' unmatched rows (each person''s own), and the household''s mail that needs a person: lines that matched no book (notBook lines too), mail that failed closed or waits for the media worker, and mail that was not verified (one item for all of it: a count and the commonest reasons, nothing of any content). Decided and dismissed items drop out. Paged.'
+      parameters: [{ name: filter, in: query, schema: { enum: [all, ai, shared, mail, imports] } }, { name: cursor, in: query, schema: { type: string, maxLength: 600 }, description: 'nextCursor of the page before' }, { name: limit, in: query, schema: { type: integer, minimum: 1, maximum: 100, default: 50 } }]
       responses: { '400': { description: 'Unknown filter, a cursor that is not one, or a limit out of range', content: { application/json: { schema: { $ref: '#/components/schemas/Error' } } } }, '401': { $ref: '#/components/responses/Unauthorized' }, '403': { $ref: '#/components/responses/Forbidden' }, '200': { description: 'A page, newest first; unverified mail is one item (m_unverified) on the first page', content: { application/json: { schema: { type: object, required: [items, nextCursor], properties: { items: { type: array, items: { $ref: '#/components/schemas/InboxItem' } }, nextCursor: { type: [string, 'null'] } } } } } } }
   /inbox/{itemId}/books/{index}:
     parameters: [{ name: itemId, in: path, required: true, schema: {type: string} }, { name: index, in: path, required: true, schema: {type: integer} }]
     post:
       tags: [inbox]
       operationId: decideFound
-      summary: 'Add or skip one book of an item (its found[].index). Add, for `for` (a handle or `me`: yourself or a kid, never another adult): a share''s or a quote''s or shop line''s book goes to their backlog; an invoice line''s book becomes copies (owned; at most 20; its order line delivered) and, for someone named, goes on their to-read pile. The book is the one the line names (EAN, then title and author) or a new one. A notBook line, an eanUnreadable one, or one without a title can only be skipped. Once decided, decided.'
+      summary: 'Add or skip one book of an item (its found[].index). Add, for `for` (a handle or `me`: yourself or a kid, never another adult): a share''s or a quote''s or shop line''s book goes to their backlog; an invoice line''s book becomes copies (owned; at most 20; its order line delivered) and, for someone named, goes on their to-read pile. The book is the one the line names (EAN, then title and author) or a new one. A notBook line, an eanUnreadable one, or one without a title can only be skipped. Once decided, decided. An invoice line a typed or imported invoice was answered to hold (the same, philobiblos#70) counts from that one: it is no longer in found, and deciding it is 409.'
       requestBody: { required: true, content: { application/json: { schema: { type: object, required: [action], additionalProperties: false, properties: { action: { enum: [add, skip] }, for: { type: string, maxLength: 40 } } } } } }
-      responses: { '400': { description: 'Bad request: not a book, no title, or an invalid body', content: { application/json: { schema: { $ref: '#/components/schemas/Error' } } } }, '404': { description: 'No such item or book (or another adult''s share)', content: { application/json: { schema: { $ref: '#/components/schemas/Error' } } } }, '409': { description: Decided already, content: { application/json: { schema: { $ref: '#/components/schemas/Error' } } } }, '401': { $ref: '#/components/responses/Unauthorized' }, '403': { $ref: '#/components/responses/Forbidden' }, '200': { description: 'The item as it is now', content: { application/json: { schema: { $ref: '#/components/schemas/InboxItem' } } } } }
+      responses: { '400': { description: 'Bad request: not a book, no title, or an invalid body', content: { application/json: { schema: { $ref: '#/components/schemas/Error' } } } }, '404': { description: 'No such item or book (or another adult''s share)', content: { application/json: { schema: { $ref: '#/components/schemas/Error' } } } }, '409': { description: 'Decided already; a held mail not answered yet; or a line a typed invoice holds and counts (philobiblos#70)', content: { application/json: { schema: { $ref: '#/components/schemas/Error' } } } }, '401': { $ref: '#/components/responses/Unauthorized' }, '403': { $ref: '#/components/responses/Forbidden' }, '200': { description: 'The item as it is now', content: { application/json: { schema: { $ref: '#/components/schemas/InboxItem' } } } } }
   /inbox/{itemId}/dismiss:
     parameters: [{ name: itemId, in: path, required: true, schema: {type: string} }]
     post:
@@ -488,7 +517,7 @@ paths:
     post:
       tags: [orders]
       operationId: recordOrderEntry
-      summary: 'Any adult: an order''s quote or an invoice typed in (lines) or imported from a CSV (csv), for any shop or none (philobiblos#27). It has the effects a verified mail of its kind has, and only those: an invoice''s copies owned at the price paid (source manual), the line of the composed order each book was ordered in delivered and that order invoiced, a book nobody has added (for yourself or a kid: on their pile); a quote''s lines of the month''s composed order (drafted or quoted) quoted or unavailable, and the order quoted. Amounts in hundredths of the household''s currency (a CSV''s as written, 18.90). An invoice number counts once per shop, typed, imported or read from that shop''s connector''s mail. An invoice that may be a bookshop''s mail counted in the last 30 days is asked about first (philobiblos#58): 409 with maybeMailed, then sent again with mailed (same: kept as the mail''s duplicate, nothing counted; another: it counts); a dry run names it (maybeMailed) and asks nothing. One holding the mail''s books and more, or part of them, is asked alike (philobiblos#64): same counts only the copies beyond the mail''s; one holding two such mails'' books is 409, to be recorded apart. Kept: book ids, quantities, amounts, the number and who recorded it, never the text typed. dryRun answers what it would do and changes nothing.'
+      summary: 'Any adult: an order''s quote or an invoice typed in (lines) or imported from a CSV (csv), for any shop or none (philobiblos#27). It has the effects a verified mail of its kind has, and only those: an invoice''s copies owned at the price paid (source manual), the line of the composed order each book was ordered in delivered and that order invoiced, a book nobody has added (for yourself or a kid: on their pile); a quote''s lines of the month''s composed order (drafted or quoted) quoted or unavailable, and the order quoted. Amounts in hundredths of the household''s currency (a CSV''s as written, 18.90). An invoice number counts once per shop, typed, imported or read from that shop''s connector''s mail. An invoice that may be a bookshop''s mail counted in the last 30 days is asked about first (philobiblos#58): 409 with maybeMailed, then sent again with mailed (same: kept as the mail''s duplicate, nothing counted; another: it counts); a dry run names it (maybeMailed) and asks nothing. One holding the mail''s books and more, or part of them, is asked alike (philobiblos#64): same counts only the copies beyond the mail''s; what it holds beyond is asked about in turn when another mail fits it, and the same to that one too is 409, to be recorded apart; mailed carries an answer a mail (philobiblos#70). A line of the mail Philobiblos could not place may be a line of the entry with the same copies and total (philobiblos#70): asked about as one of the mail''s, counted from the entry either way, and settled by the same (the Inbox no longer adds it). Kept: book ids, quantities, amounts, the number and who recorded it, never the text typed. dryRun answers what it would do and changes nothing.'
       requestBody: { required: true, content: { application/json: { schema: { $ref: '#/components/schemas/OrderEntry' } } } }
       responses: { '400': { description: 'Bad request (a row it cannot read names its row number)', content: { application/json: { schema: { $ref: '#/components/schemas/Error' } } } }, '403': { $ref: '#/components/responses/Forbidden' }, '404': { description: 'No order that month (a quote); no one with that handle', content: { application/json: { schema: { $ref: '#/components/schemas/Error' } } } }, '409': { description: 'The household has no currency yet; the order is not with a bookshop (picked) or is past its quote; that shop''s invoice number counts already; or an invoice that may be a bookshop''s mail counted already, asked about (maybeMailed: send it again with mailed)', content: { application/json: { schema: { $ref: '#/components/schemas/EntryAsked' } } } }, '401': { $ref: '#/components/responses/Unauthorized' }, '200': { description: 'A dry run: what the entry would do', content: { application/json: { schema: { $ref: '#/components/schemas/OrderEntryResult' } } } }, '201': { description: Recorded, content: { application/json: { schema: { $ref: '#/components/schemas/OrderEntryResult' } } } } }
     get:
@@ -648,6 +677,27 @@ components:
         language: { type: string, description: 'the language the names are in (the household''s, or en)' }
         themes: { type: array, items: { $ref: '#/components/schemas/Theme' } }
         starter: { type: array, description: 'an adult''s list (about 30), or the kids'' themes of the kid''s age band (spec §7; all 14 without a birth year)', items: { type: object, required: [key, name, picked], properties: { key: {type: string}, name: {type: string}, picked: {type: boolean} } } }
+    BookImport:
+      type: object
+      description: 'An import (ADR 0011, philobiblos#34 slice 6): its importer''s alone. Counts are of rows and books; nothing of the file is kept but the rows that wait.'
+      required: [id, format, owned, state, createdAt, rows, books, added, pending, unmatched, skipped, skippedCount, proposals, lookups]
+      properties:
+        id: {type: string}
+        person: { $ref: '#/components/schemas/Person' }
+        format: { enum: [goodreads, storygraph, generic, pasted] }
+        owned: { type: boolean, description: '"I own these" was ticked' }
+        state: { enum: [resolving, done], description: 'resolving: Open Library is still asked about its rows or books' }
+        createdAt: {type: string}
+        rows: { type: integer, description: 'rows read (skipped ones counted)' }
+        books: { type: integer, description: 'books it named: the household''s, added, or found by Open Library' }
+        added: { type: integer, description: 'of those, books it added to the household' }
+        pending: { type: integer, description: 'rows Open Library is still asked about' }
+        unmatched: { type: integer, description: 'rows that name no book Philobiblos can tell: in your Inbox, to add as written or skip' }
+        skipped: { type: array, maxItems: 50, items: { type: object, required: [row, reason], properties: { row: {type: integer}, reason: { type: string, description: 'Philobiblos''s words, never the row''s text' } } } }
+        skippedCount: {type: integer}
+        proposals: { type: integer, description: 'ideas proposed from its books'' data still open: yours to accept; none counts until then' }
+        lookups: { type: boolean, description: 'Open Library was on when it was imported (off: matching was local only)' }
+        withProposals: { type: array, maxItems: 200, description: 'GET /imports/{importId} only: its books with ideas to accept', items: { type: object, required: [book, ideas], properties: { book: { $ref: '#/components/schemas/BookRef' }, ideas: { type: array, items: { type: object, required: [idea, new], properties: { idea: {type: string}, new: { type: boolean, description: 'a name the household has no idea of yet (it becomes one when accepted)' } } } } } } }
     IdeaRef: { type: object, required: [id, name], properties: { id: {type: string}, name: {type: string} } }
     Sentence:
       type: object
@@ -675,8 +725,8 @@ components:
       required: [links, ideas, newIdeas]
       properties:
         links: { type: array, items: { type: object, required: [from, to, reason, confidence, fromAi, onlyYou], properties: { from: { $ref: '#/components/schemas/BookRef' }, to: { $ref: '#/components/schemas/BookRef' }, reason: {type: string}, confidence: {type: number}, fromAi: {type: boolean}, onlyYou: { type: boolean, description: 'written from your own takeaways: nobody else sees it' } } } }
-        ideas: { type: array, items: { type: object, required: [book, idea, layer, confidence, fromAi, onlyYou], properties: { book: { $ref: '#/components/schemas/BookRef' }, idea: { type: object, required: [id, name], properties: { id: {type: string}, name: {type: string} } }, layer: { $ref: '#/components/schemas/Layer' }, confidence: {type: number}, fromAi: {type: boolean}, onlyYou: { type: boolean, description: 'written from your own takeaways: nobody else sees it' } } } }
-        newIdeas: { type: array, description: 'new ideas the AI proposed for a book: a name only, no idea exists until a person confirms one (PUT /idea-proposals/{id})', items: { type: object, required: [id, book, name, layer, confidence, fromAi, onlyYou], properties: { id: {type: string}, book: { $ref: '#/components/schemas/BookRef' }, name: {type: string}, layer: { $ref: '#/components/schemas/Layer' }, confidence: {type: number}, fromAi: {type: boolean}, onlyYou: { type: boolean, description: 'written from your own takeaways: nobody else sees it' } } } }
+        ideas: { type: array, items: { type: object, required: [book, idea, layer, confidence, fromAi, onlyYou], properties: { book: { $ref: '#/components/schemas/BookRef' }, idea: { type: object, required: [id, name], properties: { id: {type: string}, name: {type: string} } }, layer: { $ref: '#/components/schemas/Layer' }, confidence: {type: number}, fromAi: {type: boolean}, onlyYou: { type: boolean, description: 'written from your own takeaways, or from your own import: nobody else sees it' }, fromImport: { type: boolean, description: 'proposed from the book data of an import of yours (subjects), not by the AI' } } } }
+        newIdeas: { type: array, description: 'new ideas the AI (or an import of yours, from its books'' data) proposed for a book: a name only, no idea exists until a person confirms one (PUT /idea-proposals/{id})', items: { type: object, required: [id, book, name, layer, confidence, fromAi, onlyYou], properties: { id: {type: string}, book: { $ref: '#/components/schemas/BookRef' }, name: {type: string}, layer: { $ref: '#/components/schemas/Layer' }, confidence: {type: number}, fromAi: {type: boolean}, onlyYou: { type: boolean, description: 'written from your own takeaways, or from your own import: nobody else sees it' }, fromImport: { type: boolean, description: 'proposed from the book data of an import of yours (subjects), not by the AI' } } } }
     Brain:
       type: object
       required: [ideas, edges]
@@ -699,7 +749,8 @@ components:
       required: [id, kind, title, createdAt, found]
       properties:
         id: {type: string}
-        kind: { enum: [share, ai_suggestion, unmatched_invoice_line, unmatched_quote_line, unmatched_shop_line, mail_failed, mail_waiting, mail_unverified, maybe_typed_invoice, people_waiting] }
+        kind: { enum: [share, ai_suggestion, unmatched_invoice_line, unmatched_quote_line, unmatched_shop_line, mail_failed, mail_waiting, mail_unverified, maybe_typed_invoice, people_waiting, import_unmatched] }
+        import: { type: object, description: 'kind import_unmatched: your import its rows are from (its found are the rows: add one as written, with its status, to whom the import was for; or skip it)', required: [id, format], properties: { id: {type: string}, format: { enum: [goodreads, storygraph, generic, pasted] }, person: { $ref: '#/components/schemas/Person' } } }
         by: { $ref: '#/components/schemas/Person' }
         title: { type: string, description: 'Philobiblos''s own words, or a share''s title, or a verified mail''s subject (safeField); plain text, never HTML' }
         createdAt: {type: string}
@@ -707,7 +758,7 @@ components:
         share: { type: object, description: 'kind share', properties: { status: { enum: [received, reading, done, failed] }, progress: { type: object, properties: { done: {type: integer}, total: {type: integer} } }, refused: {type: integer}, url: { type: [string, 'null'] }, note: { type: [string, 'null'] }, aiNote: { type: [string, 'null'], description: 'what the AI could not read of it (images without a vision model, or nothing), Philobiblos''s words' } } }
         waiting: { type: object, description: 'kind people_waiting (admins only): how many wait for approval; Household lists them', required: [count], properties: { count: {type: integer} } }
         unverified: { type: object, description: 'kind mail_unverified: every unverified mail since the item was last dismissed', properties: { count: {type: integer}, reasons: { type: array, maxItems: 5, items: { type: object, properties: { reason: {type: string}, count: {type: integer} } } } } }
-        typed: { type: object, description: 'kind maybe_typed_invoice: the invoice typed in or imported that this mailed one may be (its found are the mail''s books, to show: answered with POST /inbox/{itemId}/typed, never one by one)', required: [entryId, createdAt, number, shop, totalC], properties: { entryId: {type: string}, createdAt: {type: string}, number: { type: [string, 'null'] }, shop: { type: [string, 'null'] }, totalC: { $ref: '#/components/schemas/Money' }, by: { $ref: '#/components/schemas/Person' }, more: { type: integer, minimum: 1, description: 'the mail holds the typed copies and this many more (philobiblos#64): the same counts only these' }, part: { const: true, description: 'the mail is part of the typed invoice (philobiblos#64): the same counts nothing' } } }
+        typed: { type: object, description: 'kind maybe_typed_invoice: the invoice typed in or imported that this mailed one may be (its found are the mail''s books, to show: answered with POST /inbox/{itemId}/typed, never one by one)', required: [entryId, createdAt, number, shop, totalC], properties: { entryId: {type: string}, createdAt: {type: string}, number: { type: [string, 'null'] }, shop: { type: [string, 'null'] }, totalC: { $ref: '#/components/schemas/Money' }, by: { $ref: '#/components/schemas/Person' }, more: { type: integer, minimum: 1, description: 'the mail holds the typed copies and this many more (philobiblos#64): the same counts only these' }, part: { const: true, description: 'the mail is part of the typed invoice (philobiblos#64): the same counts nothing' }, gone: { const: true, description: 'nothing left of the typed invoice fits what is left of the mail (another mail was answered the same as it meanwhile; totalC is what is left of it): only another purchase can be answered, the same is 409 (philobiblos#70)' } } }
         mail: { type: object, description: 'mail kinds: what Philobiblos knows of it. An unverified mail has its reason only.', properties: { reason: { type: [string, 'null'] }, expected: { type: [string, 'null'], description: 'the kind the mail looked like (failed closed)' }, date: { type: [string, 'null'] }, number: { type: [string, 'null'], description: 'order or invoice number' } } }
         found:
           type: array
@@ -780,13 +831,17 @@ components:
         csv: { type: string, maxLength: 65536, description: 'A CSV (comma, semicolon or tab; RFC 4180 quoting; at most 100 rows, 20 columns, 1,000 characters a cell): a header row naming isbn (isbn13, ean), title, author, qty (quantity), price, available and for, in any order and case, then a row a book. Other columns are ignored and named back. price is an amount such as 18.90; available yes or no.' }
         dryRun: { type: boolean }
         mailed:
-          type: object
-          additionalProperties: false
-          required: [mail, answer]
-          description: 'an invoice: the answer to "Is this the invoice that came by mail on …?" (a 409 with maybeMailed), sent with the entry again (philobiblos#58). same: kept as the mail''s duplicate, nothing counted but the copies it holds beyond the mail''s (philobiblos#64); another: another purchase, it counts. An answer about another mail than the one that fits now is asked again (409; a dry run names it); same with no mail that fits is 409.'
-          properties:
-            mail: { type: string, pattern: '^m_[0-9a-f]{32}$', description: 'maybeMailed.mail' }
-            answer: { enum: [same, another] }
+          type: array
+          minItems: 1
+          maxItems: 10
+          description: 'an invoice: the answers so far to "Is this the invoice that came by mail on …?" (each a 409 with maybeMailed), one a mail, sent with the entry again (philobiblos#58, #70). same: kept as that mail''s duplicate, nothing counted but the copies it holds beyond the mail''s (philobiblos#64) and its lines the mail could not place (maybeMailed.unplaced); another: another purchase, and the next mail that fits it, if any, is asked about. The same to one mail asks about the next that fits what the entry holds beyond it; the same to that one too is 409, to be recorded apart (an entry stands for one mail). An answer about a mail that does not fit now is left aside, and the one that fits is asked about (409; a dry run names it); same with no mail that fits is 409. Two answers about one mail are 400.'
+          items:
+            type: object
+            additionalProperties: false
+            required: [mail, answer]
+            properties:
+              mail: { type: string, pattern: '^m_[0-9a-f]{32}$', description: 'maybeMailed.mail' }
+              answer: { enum: [same, another] }
     MaybeMailed:
       type: object
       required: [mail, cameOn, number, total]
@@ -797,7 +852,9 @@ components:
         number: { type: [string, 'null'] }
         total: { allOf: [ { $ref: '#/components/schemas/Money' } ], description: 'the mail''s books'' total' }
         more: { type: integer, minimum: 1, description: 'the entry holds the mail''s copies and this many more: the same counts only these' }
-        part: { const: true, description: 'the entry is part of the mail: the same counts nothing' }
+        part: { const: true, description: 'the entry is part of the mail: the same counts nothing (but its lines the mail could not place, unplaced)' }
+        settles: { type: array, description: 'with unplaced: which row of the entry each such mail line may be (1 the first), and the title the mail gives it, so a book that only shares a price shows (philobiblos#70)', items: { type: object, required: [row, title], properties: { row: { type: integer, minimum: 1 }, title: { type: [string, 'null'] } } } }
+        unplaced: { type: integer, minimum: 1, description: 'copies of the mail''s lines Philobiblos could not place that lines of the entry may be, the same copies at the same total (philobiblos#70): the entry counts them either way; the same also settles those lines of the mail, which the Inbox then no longer adds' }
     EntryAsked:
       type: object
       required: [error]
@@ -890,6 +947,13 @@ components:
             futureRun: { type: string, readOnly: true, description: 'YYYY-MM: a run was recorded for a month later than now''s, so the clock was ahead when it ran (or is behind now). It does not stop the month it is now; the month it names runs again when it comes.' }
         order: { type: object, description: 'Where orders go (admins set it): both sealed at rest with a key outside the database (docs/security.md)', properties: { bookshopEmail: { type: [string, 'null'] }, deliveryAddress: { type: [string, 'null'], maxLength: 300, writeOnly: true, description: 'never sent back; only in a Compose text' }, hasDelivery: { type: boolean, readOnly: true }, canSeal: { type: boolean, readOnly: true, description: 'false under HomersLab without PHILOBIBLOS_SEALING_KEY' }, needsReentry: { type: boolean, readOnly: true, description: 'the key is usable but the rows were sealed under another (rotated): an admin enters both addresses again' }, keyProblem: { enum: [missing, unreadable], readOnly: true, description: 'the server''s key configuration is wrong (canSeal false): the addresses are kept; fix PHILOBIBLOS_SEALING_KEY' } } }
         mail: { $ref: '#/components/schemas/MailSettings' }
+        bookData:
+          type: object
+          description: 'Book data and what leaves (ADR 0011, spec §4): Open Library, on unless an admin turns it off; off, its hosts leave the egress allowlist and imports match against the household''s books only. Admins change it.'
+          properties:
+            openLibrary: { type: boolean }
+            egress: { type: boolean, readOnly: true, description: 'false: PHILOBIBLOS_EGRESS=off, nothing leaves the server whatever the switch says' }
+            leaves: { type: array, readOnly: true, items: {type: string}, description: 'what leaves for book data now (empty when off): each host and the fields it gets' }
     MailSettings:
       type: object
       readOnly: true

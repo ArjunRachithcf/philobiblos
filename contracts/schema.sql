@@ -131,6 +131,7 @@ CREATE TABLE household_settings (
   unknown_price_c   INTEGER NOT NULL DEFAULT 2500 CHECK (unknown_price_c BETWEEN 0 AND 1000000000000), -- what a price nobody knows counts as (ADR 0008), in hundredths of the currency
   price_high_c      INTEGER,                    -- the household's own price limits (philobiblos#40), hundredths: above high a book is dear,
   price_max_c       INTEGER,                    -- above max an adult's candidate is left out; both null = they follow the unknown price
+  open_library      INTEGER NOT NULL DEFAULT 1, -- 1: book data from Open Library (ISBNs and titles leave); 0: matching is local only (philobiblos#34 slice 6)
   CHECK ((price_high_c IS NULL AND price_max_c IS NULL) OR (price_high_c IS NOT NULL AND price_max_c IS NOT NULL AND price_high_c BETWEEN 1 AND price_max_c AND price_max_c <= 1000000000000))
 );
 
@@ -214,6 +215,7 @@ CREATE TABLE book_idea (
   reviewed_by TEXT REFERENCES person(id) ON DELETE SET NULL, -- who confirmed or rejected it; only a person does
   reviewed_at TEXT,
   private_to TEXT REFERENCES person(id) ON DELETE CASCADE, -- written from this person's takeaways: theirs alone (philobiblos#3)
+  import_id  TEXT REFERENCES book_import(id) ON DELETE SET NULL, -- proposed from an import's book data (private_to: its importer); counts only once confirmed
   PRIMARY KEY (book_id, idea_id)
 );
 
@@ -228,7 +230,8 @@ CREATE TABLE idea_proposal (              -- a new idea the AI proposed for a bo
   idea_id     TEXT REFERENCES idea(id),     -- the idea it became once confirmed
   reviewed_by TEXT REFERENCES person(id) ON DELETE SET NULL,
   reviewed_at TEXT,
-  private_to  TEXT REFERENCES person(id) ON DELETE CASCADE
+  private_to  TEXT REFERENCES person(id) ON DELETE CASCADE,
+  import_id   TEXT REFERENCES book_import(id) ON DELETE SET NULL -- proposed from an import's book data, as in book_idea
 );
 CREATE UNIQUE INDEX idea_proposal_book_name ON idea_proposal (book_id, name);
 
@@ -274,6 +277,39 @@ CREATE TABLE theme (                       -- a person's picked or typed theme (
   CHECK (hidden IN (0, 1))
 );
 CREATE UNIQUE INDEX theme_person_key ON theme(person_id, key, hidden);
+
+CREATE TABLE book_import (                 -- an import of one person's books (ADR 0011, philobiblos#34 slice 6): its importer's own
+  id           TEXT PRIMARY KEY NOT NULL,
+  person_id    TEXT NOT NULL REFERENCES person(id) ON DELETE CASCADE, -- whose books: the importer, or a kid an adult imported for
+  imported_by  TEXT NOT NULL REFERENCES person(id) ON DELETE CASCADE,
+  format       TEXT NOT NULL CHECK (format IN ('goodreads','storygraph','generic','pasted')),
+  owned        INTEGER NOT NULL DEFAULT 0,      -- 1: "I own these" was ticked
+  state        TEXT NOT NULL CHECK (state IN ('resolving','done')), -- resolving: Open Library is still asked about it
+  summary_json TEXT NOT NULL DEFAULT '{}',      -- rows and skipped rows (numbers and Philobiblos's reasons; never the file's text)
+  created_at   TEXT NOT NULL
+);
+CREATE INDEX book_import_by ON book_import(imported_by, created_at);
+
+CREATE TABLE import_book (                 -- the books an import named
+  import_id TEXT NOT NULL REFERENCES book_import(id) ON DELETE CASCADE,
+  book_id   TEXT NOT NULL REFERENCES book(id) ON DELETE CASCADE,
+  added     INTEGER NOT NULL DEFAULT 0,      -- 1: the import added it to the household
+  proposed  INTEGER NOT NULL DEFAULT 0,      -- 1: its book data was read for proposals (or there is none to read)
+  PRIMARY KEY (import_id, book_id)
+);
+
+CREATE TABLE import_row (                  -- an import's row that names no book yet: waiting for Open Library, or for its importer (Inbox)
+  import_id   TEXT NOT NULL REFERENCES book_import(id) ON DELETE CASCADE,
+  idx         INTEGER NOT NULL,              -- its row in the file
+  title       TEXT,
+  author      TEXT,
+  isbn13      TEXT,
+  status      TEXT NOT NULL CHECK (status IN ('to_read','reading','read','abandoned')),
+  finished_at TEXT,
+  owned       INTEGER NOT NULL DEFAULT 0,    -- 1: owned once added
+  state       TEXT NOT NULL CHECK (state IN ('pending','unmatched')),
+  PRIMARY KEY (import_id, idx)
+);
 
 CREATE TABLE book_theme (                  -- kids
   book_id TEXT NOT NULL REFERENCES book(id) ON DELETE CASCADE,

@@ -8,6 +8,8 @@
 //   content is kept, contracts/connectors.md).
 // - AI suggestions (M3 g) are their person's alone, like shares: suggestNext's runs for that person, each checked again
 //   against its schema when read; adding one puts it in your own backlog (origin ai), never a kid's or another adult's.
+// - An import's rows that name no book (philobiblos#34 slice 6, books/imports.ts) are its importer's alone, like shares:
+//   adding one adds the book as the row wrote it to the library of whom the import was for, with the row's status.
 //
 // Everything shown is data, sent as JSON and rendered as text: no field is ever HTML. Deciding a book is recorded once
 // (inbox_decision); adding acts for yourself or a kid, never for another adult (the Backlog's rule).
@@ -19,17 +21,18 @@ import type { Db } from '../db/open';
 import * as t from '../db/schema';
 import { actsFor, getPerson, household, view } from '../household/people';
 import { waitingSummary } from '../household/waiting';
-import { entryLeft, invoiceLines, invoiceOrders, mailEntries, mailItemId, mailLeft, matchBook, maybeTyped, overlap, receive, type Part } from '../mail/effects';
+import { entryLeft, invoiceLines, invoiceOrders, mailEntries, mailItemId, mailLeft, matchBook, maybeTyped, overlap, receive, settledLines, sharedOf, type Part } from '../mail/effects';
 import { MONTHS } from '../month/order-mail';
-import { norm } from '../seed/import';
+import { bookKey } from '../books/keys';
 import { foundBooks, keptFiles, ownShare, shareAiNote, type ShareRow } from '../shares/shares';
 import { validateAiOutput, type SuggestNextOut } from '@philobiblos/contracts';
+import { ImportError, addImportRow, importItem, importItemId, unmatchedRows } from '../books/imports';
 
 type S = components['schemas'];
 export type InboxItem = S['InboxItem'];
 type Found = InboxItem['found'][number];
-export type Filter = 'all' | 'ai' | 'shared' | 'mail';
-export const FILTERS: Filter[] = ['all', 'ai', 'shared', 'mail'];
+export type Filter = 'all' | 'ai' | 'shared' | 'mail' | 'imports';
+export const FILTERS: Filter[] = ['all', 'ai', 'shared', 'mail', 'imports'];
 
 export class InboxError extends Error {
   constructor(readonly status: 400 | 403 | 404 | 409, message: string) { super(message); }
@@ -111,8 +114,10 @@ function mailItem(db: Db, r: MailRow, decided: Map<number, string> | undefined):
   }
   const kind = LINES[r.kind];
   if (!kind || !Array.isArray(p.lines)) return null;
+  // An invoice's line a typed one was answered to hold is counted by it (philobiblos#70): nothing left to decide.
+  const settled = r.kind === 'invoice' ? settledLines(db as unknown as Tx, r) : new Set<number>();
   const found = (p.lines as Line[]).flatMap((l, index): Found[] => {
-    if (!l || typeof l !== 'object' || l.bookId || decided?.has(index)) return [];
+    if (!l || typeof l !== 'object' || l.bookId || decided?.has(index) || settled.has(index)) return [];
     return [{
       index, title: str(l.title), author: str(l.author, 200), ean: str(l.ean, 13), decided: null,
       ...(l.notBook === true ? { notBook: true } : {}), ...(l.eanUnreadable === true ? { eanUnreadable: true } : {}),
@@ -129,23 +134,25 @@ export const PAGE = { default: 50, max: 100, scan: 2000, batch: 200 } as const;
 /** The one item that stands for every unverified mail since it was last dismissed. */
 export const UNVERIFIED_ID = 'm_unverified';
 
-interface Pos { at: string; tag: 'a' | 'm' | 's'; key: string }
+type Tag = 'a' | 'i' | 'm' | 's';
+const TAGS: readonly string[] = ['a', 'i', 'm', 's'];
+interface Pos { at: string; tag: Tag; key: string }
 const encode = (p: Pos) => Buffer.from(JSON.stringify([p.at, p.tag, p.key])).toString('base64url');
 export function parseCursor(v: unknown): Pos | null {
   if (typeof v !== 'string' || v.length > 600) return null;
   try {
     const a = JSON.parse(Buffer.from(v, 'base64url').toString('utf8')) as unknown;
-    if (Array.isArray(a) && a.length === 3 && typeof a[0] === 'string' && (a[1] === 'a' || a[1] === 'm' || a[1] === 's') && typeof a[2] === 'string') return { at: a[0], tag: a[1], key: a[2] };
+    if (Array.isArray(a) && a.length === 3 && typeof a[0] === 'string' && TAGS.includes(a[1] as string) && typeof a[2] === 'string') return { at: a[0], tag: a[1] as Tag, key: a[2] };
   } catch { /* not a cursor */ }
   return null;
 }
 const before = (a: Pos, b: Pos) => a.at < b.at || (a.at === b.at && (a.tag < b.tag || (a.tag === b.tag && a.key < b.key)));
 
 /** Rows of one source after `after` (in the Inbox's order: newest first), a batch at a time. */
-type Source = { tag: 'a' | 'm' | 's'; read: (after: Pos | null) => { pos: Pos; item: () => InboxItem | null }[]; done: boolean; buf: { pos: Pos; item: () => InboxItem | null }[]; last: Pos | null };
+type Source = { tag: Tag; read: (after: Pos | null) => { pos: Pos; item: () => InboxItem | null }[]; done: boolean; buf: { pos: Pos; item: () => InboxItem | null }[]; last: Pos | null };
 
 /** The condition "(at, key) comes after the cursor" for a source with this tag (the cursor names any source). */
-function after(at: AnySQLiteColumn, key: AnySQLiteColumn, tag: 'a' | 'm' | 's', c: Pos | null) {
+function after(at: AnySQLiteColumn, key: AnySQLiteColumn, tag: Tag, c: Pos | null) {
   if (!c) return undefined;
   if (tag < c.tag) return lte(at, c.at);
   if (tag > c.tag) return lt(at, c.at);
@@ -218,6 +225,18 @@ export function listInbox(db: Db, me: string, filter: Filter = 'all', o: { curso
       } }));
     } });
   }
+  if (filter === 'all' || filter === 'imports') {
+    sources.push({ tag: 'i', done: false, buf: [], last: null, read: (c) => {
+      // Your own imports only: another adult's is not there for you.
+      const rows = db.select().from(t.bookImport).where(and(eq(t.bookImport.importedBy, me), after(t.bookImport.createdAt, t.bookImport.id, 'i', c)))
+        .orderBy(desc(t.bookImport.createdAt), desc(t.bookImport.id)).limit(PAGE.batch).all();
+      const d = decisions(db, rows.map((r) => importItemId(r.id)));
+      return rows.map((r) => ({ pos: { at: r.createdAt, tag: 'i' as const, key: r.id }, item: () => {
+        const dd = d.get(importItemId(r.id));
+        return dd?.has(-1) ? null : importItem(db, r, dd);
+      } }));
+    } });
+  }
   if (filter === 'all' || filter === 'mail') {
     if (!cursor) { const u = unverifiedItem(db); if (u) { items.push(u); heads++; } }
     sources.push({ tag: 'm', done: false, buf: [], last: null, read: (c) => {
@@ -254,11 +273,16 @@ export function listInbox(db: Db, me: string, filter: Filter = 'all', o: { curso
 }
 
 /** The item `id` names, as `me` may see it; else 404 (another adult's share included). */
-function resolve(db: Db, me: string, id: string): { kind: 'share'; share: ShareRow } | { kind: 'mail'; row: MailRow } | { kind: 'ai'; run: AiRow } {
+type ImportRec = typeof t.bookImport.$inferSelect;
+function resolve(db: Db, me: string, id: string): { kind: 'share'; share: ShareRow } | { kind: 'mail'; row: MailRow } | { kind: 'ai'; run: AiRow } | { kind: 'import'; imp: ImportRec } {
   if (/^a_[0-9A-HJKMNP-TV-Z]{26}$/.test(id)) {
     // Only your own suggestions: another adult's are not there for you.
     const run = db.select().from(t.aiRun).where(and(eq(t.aiRun.id, id.slice(2)), eq(t.aiRun.job, 'suggestNext'), eq(t.aiRun.personId, me), isNotNull(t.aiRun.outputJson))).get();
     if (run) return { kind: 'ai', run };
+  } else if (/^i_[0-9A-HJKMNP-TV-Z]{26}$/.test(id)) {
+    // Only your own imports.
+    const imp = db.select().from(t.bookImport).where(and(eq(t.bookImport.id, id.slice(2)), eq(t.bookImport.importedBy, me))).get();
+    if (imp) return { kind: 'import', imp };
   } else if (/^s_[0-9A-HJKMNP-TV-Z]{26}$/.test(id)) {
     const share = ownShare(db, me, id.slice(2));
     if (share) return { kind: 'share', share };
@@ -276,6 +300,7 @@ function itemNow(db: Db, me: string, id: string): InboxItem {
   const dd = decisions(db, [id]).get(id);
   if (it.kind === 'share') return shareItem(db, it.share, dd);
   if (it.kind === 'ai') return aiItem(it.run, dd) ?? { id, kind: 'ai_suggestion', title: 'Suggested for you', createdAt: it.run.startedAt, found: [] };
+  if (it.kind === 'import') return importItem(db, it.imp, dd) ?? { id, kind: 'import_unmatched', title: 'Your import', createdAt: it.imp.createdAt, found: [] };
   return mailItem(db, it.row, dd) ?? { id, kind: LINES[it.row.kind] ?? 'mail_failed', title: MAIL_TITLE[it.row.kind] ?? 'A bookshop mail', createdAt: it.row.seenAt, found: [] };
 }
 
@@ -291,6 +316,11 @@ export function decide(db: Db, me: string, id: string, index: number, body: unkn
   if (db.select().from(t.inboxDecision).where(and(eq(t.inboxDecision.item, id), inArray(t.inboxDecision.idx, [index, -1]))).get()) throw new InboxError(409, 'decided already');
   // A mail held as maybe a typed invoice changes nothing, a line of it neither, until it is answered (philobiblos#64).
   if (it.kind === 'mail' && waitsForAnswer(it.row)) throw new InboxError(409, 'answer it first: the same invoice as the one typed, or another purchase');
+  if (it.kind === 'import') return decideImportRow(db, me, id, it.imp, index, b, now);
+  // A line a typed invoice was answered to hold counts from that invoice (philobiblos#70): adding it would count it twice.
+  if (it.kind === 'mail' && it.row.kind === 'invoice' && settledLines(db as unknown as Tx, it.row).has(index)) {
+    throw new InboxError(409, 'an invoice typed in or imported holds this line, and counts it: nothing to decide');
+  }
 
   let book: { title: string | null; author: string | null; ean: string | null; notBook?: boolean; eanUnreadable?: boolean; invoice?: { qty: number; unitC: number; totalC: number; date: string | null; day: string | null; readAt: string } } | undefined;
   let shareId: string | null = null;
@@ -358,6 +388,27 @@ export function decide(db: Db, me: string, id: string, index: number, body: unkn
   return itemNow(db, me, id);
 }
 
+/**
+ * An import's row: skipped, or added as the row wrote it to the library of whom the import was for, with its status
+ * (books/imports.ts addImportRow). Never for anyone else: an import's person is the import's (`for` is refused).
+ */
+function decideImportRow(db: Db, me: string, id: string, imp: ImportRec, index: number, b: Record<string, unknown>, now: Date): InboxItem {
+  if (b.for !== undefined && b.for !== 'me') throw new InboxError(400, 'an import\'s books go to whom it was for: decide it without for');
+  if (!unmatchedRows(db, imp.id, undefined).some((r) => r.idx === index)) throw new InboxError(404, 'no such book in this item');
+  const iso = now.toISOString();
+  try {
+    db.transaction((tx0) => {
+      const tx = tx0 as unknown as Db;
+      const bookId = b.action === 'add' ? addImportRow(tx, imp, index, iso) : null;
+      tx.insert(t.inboxDecision).values({ item: id, idx: index, decision: bookId ? 'added' : 'skipped', personId: me, bookId, decidedAt: iso }).run();
+    });
+  } catch (e) {
+    if (e instanceof ImportError) throw new InboxError(e.status, e.message);
+    throw e;
+  }
+  return itemNow(db, me, id);
+}
+
 /** A mail's day as read.ts `mailDay` keeps it (a mail read before it was kept has none: the UTC day of its date). */
 export const DAY = /^\d{4}-\d{2}-\d{2}T00:00:00\.000Z$/;
 
@@ -371,7 +422,7 @@ function findOrCreateBook(tx: Tx, b: { title: string; author: string | null; isb
   const found = matchBook(books, { ean: b.isbn, title: b.title, author: b.author });
   if (found) return found;
   const id = ulid();
-  tx.insert(t.book).values({ id, title: b.title, authorsJson: JSON.stringify(b.author ? [b.author] : []), isbn13: b.isbn, audience: b.audience, normKey: `${norm(b.title)}|${norm(b.author ?? '')}`, createdAt: iso }).run();
+  tx.insert(t.book).values({ id, title: b.title, authorsJson: JSON.stringify(b.author ? [b.author] : []), isbn13: b.isbn, audience: b.audience, normKey: bookKey(b.title, b.author), createdAt: iso }).run();
   return id;
 }
 
@@ -408,6 +459,9 @@ function maybeTypedItem(db: Db, r: MailRow, p: Record<string, unknown>, entryId:
   // Against what answered mails count only: a mail still waiting decides nothing here, only whether a mail is held.
   const left = e ? entryLeft(db as unknown as Tx, e) : [];
   const o = e ? overlap(left, mine) : null;
+  // Nothing of the typed one fits the mail any more (another mail counts it now): the same would be 409, so it is not
+  // offered (answerTyped's own rule; philobiblos#70).
+  const gone = !o && mine.some((l) => l.bookId);
   // The copies the same would add: a line it cannot place waits in the Inbox after the answer, and is not one of them.
   const more = o?.rest.reduce((n, l) => n + (l.bookId ? l.qty : 0), 0) ?? 0;
   const found = mine.flatMap((m): Found[] => {
@@ -417,7 +471,7 @@ function maybeTypedItem(db: Db, r: MailRow, p: Record<string, unknown>, entryId:
   return {
     id: mailItemId(r.messageId), kind: 'maybe_typed_invoice', createdAt: r.seenAt, mail, found,
     title: e ? `Maybe the invoice typed on ${longDay(e.createdAt)}` : 'Maybe an invoice typed in already',
-    ...(e ? { typed: { entryId: e.id, createdAt: e.createdAt, number: e.number, shop: e.shop || null, totalC: left.reduce((n, l) => n + l.totalC, 0), ...(by ? { by: view(db, by) } : {}), ...(more ? { more } : {}), ...(o?.holds === 'part' ? { part: true as const } : {}) } } : {}),
+    ...(e ? { typed: { entryId: e.id, createdAt: e.createdAt, number: e.number, shop: e.shop || null, totalC: left.reduce((n, l) => n + l.totalC, 0), ...(by ? { by: view(db, by) } : {}), ...(more ? { more } : {}), ...(o?.holds === 'part' ? { part: true as const } : {}), ...(gone ? { gone: true as const } : {}) } } : {}),
   };
 }
 
@@ -457,12 +511,15 @@ export function answerTyped(db: Db, me: string, id: string, body: unknown, now =
       // copies they share are kept, so the rest may be asked about as another entry, never counted twice.
       const e = tx.select().from(t.orderEntry).where(eq(t.orderEntry.id, entry)).get();
       // What answered mails count only (mail/effects.ts entryLeft): a mail still waiting counts nothing yet.
-      const o = e ? overlap(entryLeft(tx, e), mine) : null;
+      const left = e ? entryLeft(tx, e) : [];
+      const o = e ? overlap(left, mine) : null;
       // With copies of the mail left that the typed one no longer fits, the same would count them twice, or drop them.
       if (!o && mine.some((l) => l.bookId)) throw new InboxError(409, 'the typed invoice no longer fits this mail: answer another purchase, or check the typed one');
       if (typeof p.duplicateOf !== 'string') p.duplicateOf = `entry:${entry}`;
       const shared = p.shared && typeof p.shared === 'object' ? p.shared as Record<string, unknown> : {};
-      p.shared = { ...shared, [entry]: [...(Array.isArray(shared[entry]) ? shared[entry] : []), ...(o?.shared ?? [])] };
+      // A line of the mail Philobiblos could not place that the typed one holds (philobiblos#70) is settled with it: the
+      // typed one counted it, so the Inbox offers it no more (effects.ts settledLines).
+      p.shared = { ...shared, [entry]: [...(Array.isArray(shared[entry]) ? shared[entry] : []), ...(o ? sharedOf(o, left, mine, 'earlier') : [])] };
       count = o?.rest ?? [];
     } else {
       // Another purchase than that one: never asked about it again.

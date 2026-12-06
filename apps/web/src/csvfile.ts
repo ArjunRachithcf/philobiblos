@@ -8,11 +8,15 @@ export const CSV_MAX = 64 * 1024;
 export const TOO_LONG = 'That CSV is longer than 64 KB, which Philobiblos reads at most: split it, or leave out the columns it does not need.';
 export const NOT_UTF8 = 'That file is not UTF-8, so its accented letters cannot be read: save it again as “CSV UTF-8” and choose it again.';
 
-/** The file's text, or why it is refused. */
-export function decodeCsv(bytes: Uint8Array): { text: string } | { error: string } {
+/** An import's limit (books/import-file.ts IMPORT_LIMITS.chars, philobiblos#34 slice 6). */
+export const IMPORT_MAX = 4_000_000;
+export const IMPORT_TOO_LONG = 'That file is longer than 4,000,000 characters, which Philobiblos reads at most: export fewer books, or split it.';
+
+/** The file's text, or why it is refused (`max` characters; an order's CSV by default). */
+export function decodeCsv(bytes: Uint8Array, max = CSV_MAX, tooLong = TOO_LONG): { text: string } | { error: string } {
   // A UTF-8 character is at most 4 bytes: past that, it is too long whatever it holds.
-  if (bytes.length > CSV_MAX * 4) return { error: TOO_LONG };
+  if (bytes.length > max * 4) return { error: tooLong };
   let text: string;
   try { text = new TextDecoder('utf-8', { fatal: true, ignoreBOM: true }).decode(bytes); } catch { return { error: NOT_UTF8 }; }
-  return text.length > CSV_MAX ? { error: TOO_LONG } : { text };
+  return text.length > max ? { error: tooLong } : { text };
 }

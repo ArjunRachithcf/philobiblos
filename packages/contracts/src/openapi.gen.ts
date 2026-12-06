@@ -499,8 +499,82 @@ export interface paths {
         };
         get?: never;
         put?: never;
-        /** The first visit's read books (imports come with slice 6): a book by its title (and author or ISBN when known), the household's book of that name or a new one, marked read with no finished date; one read already is left as it is. Your own, and a kid's; another adult's is 404. */
+        /** The first visit's read books, one by one (imports: POST /people/{personId}/imports): a book by its title (and author or ISBN when known), the household's book of that name or a new one, marked read with no finished date; one read already is left as it is. Your own, and a kid's; another adult's is 404. */
         post: operations["addReadBook"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/people/{personId}/imports": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                personId: string;
+            };
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /** The first visit's import (ADR 0011, philobiblos#34 slice 6): a Goodreads or StoryGraph export, a CSV of title, author and ISBN (and a status, if it has one), or pasted ISBNs or titles, one a line. Rows the export marks read are read (with its finished day), currently-reading and to-read keep their status, and an import never lowers one. Nothing is owned unless `owned` ("I own these"), and then not a row the file says is not. A row that names no book the household has, and says too little to add one, is asked of Open Library (its ISBN or its title alone; only while an admin leaves it on: Settings bookData), in the background; one it cannot tell goes to your Inbox. Ideas from the books' data are proposals, yours alone, counting nowhere until accepted. The CSV: at most 4,000,000 characters, 5,000 rows, 60 columns and 2,000 characters a cell it reads; the columns it does not read are named back and never kept. Your own, and a kid's; another adult's is 404. 10 an hour (429). */
+        post: operations["importBooks"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/imports": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** Your own imports (for yourself and for kids), newest first, at most 20. Nobody else's. */
+        get: operations["listImports"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/imports/{importId}": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                importId: string;
+            };
+            cookie?: never;
+        };
+        /** One of your imports, with its books that have ideas to accept (withProposals). Anyone else's is 404, as an unknown one. */
+        get: operations["getImport"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/imports/{importId}/accept": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                importId: string;
+            };
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /** "Accept all": every open idea of one of your imports proposed from its books' data, or of one of its books (`bookId`), confirmed by you (a new name becomes an idea). They count from then on, like any confirmed idea. Anyone else's import is 404. */
+        post: operations["acceptImport"];
         delete?: never;
         options?: never;
         head?: never;
@@ -952,7 +1026,7 @@ export interface paths {
             path?: never;
             cookie?: never;
         };
-        /** What waits for a person: their own shares and AI suggestions (each person's own), and the household's mail that needs a person: lines that matched no book (notBook lines too), mail that failed closed or waits for the media worker, and mail that was not verified (one item for all of it: a count and the commonest reasons, nothing of any content). Decided and dismissed items drop out. Paged. */
+        /** What waits for a person: their own shares, AI suggestions and imports' unmatched rows (each person's own), and the household's mail that needs a person: lines that matched no book (notBook lines too), mail that failed closed or waits for the media worker, and mail that was not verified (one item for all of it: a count and the commonest reasons, nothing of any content). Decided and dismissed items drop out. Paged. */
         get: operations["getInbox"];
         put?: never;
         post?: never;
@@ -974,7 +1048,7 @@ export interface paths {
         };
         get?: never;
         put?: never;
-        /** Add or skip one book of an item (its found[].index). Add, for `for` (a handle or `me`: yourself or a kid, never another adult): a share's or a quote's or shop line's book goes to their backlog; an invoice line's book becomes copies (owned; at most 20; its order line delivered) and, for someone named, goes on their to-read pile. The book is the one the line names (EAN, then title and author) or a new one. A notBook line, an eanUnreadable one, or one without a title can only be skipped. Once decided, decided. */
+        /** Add or skip one book of an item (its found[].index). Add, for `for` (a handle or `me`: yourself or a kid, never another adult): a share's or a quote's or shop line's book goes to their backlog; an invoice line's book becomes copies (owned; at most 20; its order line delivered) and, for someone named, goes on their to-read pile. The book is the one the line names (EAN, then title and author) or a new one. A notBook line, an eanUnreadable one, or one without a title can only be skipped. Once decided, decided. An invoice line a typed or imported invoice was answered to hold (the same, philobiblos#70) counts from that one: it is no longer in found, and deciding it is 409. */
         post: operations["decideFound"];
         delete?: never;
         options?: never;
@@ -1286,7 +1360,7 @@ export interface paths {
         /** Any adult: the invoices typed in or imported in the last 7 days (philobiblos#45), newest first, at most 50: when, the number and shop, the total, how many copies, who recorded it, and whether you may undo it (canUndo: you recorded it or are an admin, and it was recorded since undo exists; whether nothing has changed since is answered by the undo). */
         get: operations["listOrderEntries"];
         put?: never;
-        /** Any adult: an order's quote or an invoice typed in (lines) or imported from a CSV (csv), for any shop or none (philobiblos#27). It has the effects a verified mail of its kind has, and only those: an invoice's copies owned at the price paid (source manual), the line of the composed order each book was ordered in delivered and that order invoiced, a book nobody has added (for yourself or a kid: on their pile); a quote's lines of the month's composed order (drafted or quoted) quoted or unavailable, and the order quoted. Amounts in hundredths of the household's currency (a CSV's as written, 18.90). An invoice number counts once per shop, typed, imported or read from that shop's connector's mail. An invoice that may be a bookshop's mail counted in the last 30 days is asked about first (philobiblos#58): 409 with maybeMailed, then sent again with mailed (same: kept as the mail's duplicate, nothing counted; another: it counts); a dry run names it (maybeMailed) and asks nothing. One holding the mail's books and more, or part of them, is asked alike (philobiblos#64): same counts only the copies beyond the mail's; one holding two such mails' books is 409, to be recorded apart. Kept: book ids, quantities, amounts, the number and who recorded it, never the text typed. dryRun answers what it would do and changes nothing. */
+        /** Any adult: an order's quote or an invoice typed in (lines) or imported from a CSV (csv), for any shop or none (philobiblos#27). It has the effects a verified mail of its kind has, and only those: an invoice's copies owned at the price paid (source manual), the line of the composed order each book was ordered in delivered and that order invoiced, a book nobody has added (for yourself or a kid: on their pile); a quote's lines of the month's composed order (drafted or quoted) quoted or unavailable, and the order quoted. Amounts in hundredths of the household's currency (a CSV's as written, 18.90). An invoice number counts once per shop, typed, imported or read from that shop's connector's mail. An invoice that may be a bookshop's mail counted in the last 30 days is asked about first (philobiblos#58): 409 with maybeMailed, then sent again with mailed (same: kept as the mail's duplicate, nothing counted; another: it counts); a dry run names it (maybeMailed) and asks nothing. One holding the mail's books and more, or part of them, is asked alike (philobiblos#64): same counts only the copies beyond the mail's; what it holds beyond is asked about in turn when another mail fits it, and the same to that one too is 409, to be recorded apart; mailed carries an answer a mail (philobiblos#70). A line of the mail Philobiblos could not place may be a line of the entry with the same copies and total (philobiblos#70): asked about as one of the mail's, counted from the entry either way, and settled by the same (the Inbox no longer adds it). Kept: book ids, quantities, amounts, the number and who recorded it, never the text typed. dryRun answers what it would do and changes nothing. */
         post: operations["recordOrderEntry"];
         delete?: never;
         options?: never;
@@ -1735,6 +1809,50 @@ export interface components {
                 picked: boolean;
             }[];
         };
+        /** @description An import (ADR 0011, philobiblos#34 slice 6): its importer's alone. Counts are of rows and books; nothing of the file is kept but the rows that wait. */
+        BookImport: {
+            id: string;
+            person?: components["schemas"]["Person"];
+            /** @enum {unknown} */
+            format: "goodreads" | "storygraph" | "generic" | "pasted";
+            /** @description "I own these" was ticked */
+            owned: boolean;
+            /**
+             * @description resolving: Open Library is still asked about its rows or books
+             * @enum {unknown}
+             */
+            state: "resolving" | "done";
+            createdAt: string;
+            /** @description rows read (skipped ones counted) */
+            rows: number;
+            /** @description books it named: the household's, added, or found by Open Library */
+            books: number;
+            /** @description of those, books it added to the household */
+            added: number;
+            /** @description rows Open Library is still asked about */
+            pending: number;
+            /** @description rows that name no book Philobiblos can tell: in your Inbox, to add as written or skip */
+            unmatched: number;
+            skipped: {
+                row: number;
+                /** @description Philobiblos's words, never the row's text */
+                reason: string;
+            }[];
+            skippedCount: number;
+            /** @description ideas proposed from its books' data still open: yours to accept; none counts until then */
+            proposals: number;
+            /** @description Open Library was on when it was imported (off: matching was local only) */
+            lookups: boolean;
+            /** @description GET /imports/{importId} only: its books with ideas to accept */
+            withProposals?: {
+                book: components["schemas"]["BookRef"];
+                ideas: {
+                    idea: string;
+                    /** @description a name the household has no idea of yet (it becomes one when accepted) */
+                    new: boolean;
+                }[];
+            }[];
+        };
         IdeaRef: {
             id: string;
             name: string;
@@ -1785,10 +1903,12 @@ export interface components {
                 layer: components["schemas"]["Layer"];
                 confidence: number;
                 fromAi: boolean;
-                /** @description written from your own takeaways: nobody else sees it */
+                /** @description written from your own takeaways, or from your own import: nobody else sees it */
                 onlyYou: boolean;
+                /** @description proposed from the book data of an import of yours (subjects), not by the AI */
+                fromImport?: boolean;
             }[];
-            /** @description new ideas the AI proposed for a book: a name only, no idea exists until a person confirms one (PUT /idea-proposals/{id}) */
+            /** @description new ideas the AI (or an import of yours, from its books' data) proposed for a book: a name only, no idea exists until a person confirms one (PUT /idea-proposals/{id}) */
             newIdeas: {
                 id: string;
                 book: components["schemas"]["BookRef"];
@@ -1796,8 +1916,10 @@ export interface components {
                 layer: components["schemas"]["Layer"];
                 confidence: number;
                 fromAi: boolean;
-                /** @description written from your own takeaways: nobody else sees it */
+                /** @description written from your own takeaways, or from your own import: nobody else sees it */
                 onlyYou: boolean;
+                /** @description proposed from the book data of an import of yours (subjects), not by the AI */
+                fromImport?: boolean;
             }[];
         };
         Brain: {
@@ -1867,7 +1989,14 @@ export interface components {
         InboxItem: {
             id: string;
             /** @enum {unknown} */
-            kind: "share" | "ai_suggestion" | "unmatched_invoice_line" | "unmatched_quote_line" | "unmatched_shop_line" | "mail_failed" | "mail_waiting" | "mail_unverified" | "maybe_typed_invoice" | "people_waiting";
+            kind: "share" | "ai_suggestion" | "unmatched_invoice_line" | "unmatched_quote_line" | "unmatched_shop_line" | "mail_failed" | "mail_waiting" | "mail_unverified" | "maybe_typed_invoice" | "people_waiting" | "import_unmatched";
+            /** @description kind import_unmatched: your import its rows are from (its found are the rows: add one as written, with its status, to whom the import was for; or skip it) */
+            import?: {
+                id: string;
+                /** @enum {unknown} */
+                format: "goodreads" | "storygraph" | "generic" | "pasted";
+                person?: components["schemas"]["Person"];
+            };
             by?: components["schemas"]["Person"];
             /** @description Philobiblos's own words, or a share's title, or a verified mail's subject (safeField); plain text, never HTML */
             title: string;
@@ -1914,6 +2043,11 @@ export interface components {
                  * @constant
                  */
                 part?: true;
+                /**
+                 * @description nothing left of the typed invoice fits what is left of the mail (another mail was answered the same as it meanwhile; totalC is what is left of it): only another purchase can be answered, the same is 409 (philobiblos#70)
+                 * @constant
+                 */
+                gone?: true;
             };
             /** @description mail kinds: what Philobiblos knows of it. An unverified mail has its reason only. */
             mail?: {
@@ -2035,13 +2169,13 @@ export interface components {
             /** @description A CSV (comma, semicolon or tab; RFC 4180 quoting; at most 100 rows, 20 columns, 1,000 characters a cell): a header row naming isbn (isbn13, ean), title, author, qty (quantity), price, available and for, in any order and case, then a row a book. Other columns are ignored and named back. price is an amount such as 18.90; available yes or no. */
             csv?: string;
             dryRun?: boolean;
-            /** @description an invoice: the answer to "Is this the invoice that came by mail on …?" (a 409 with maybeMailed), sent with the entry again (philobiblos#58). same: kept as the mail's duplicate, nothing counted but the copies it holds beyond the mail's (philobiblos#64); another: another purchase, it counts. An answer about another mail than the one that fits now is asked again (409; a dry run names it); same with no mail that fits is 409. */
+            /** @description an invoice: the answers so far to "Is this the invoice that came by mail on …?" (each a 409 with maybeMailed), one a mail, sent with the entry again (philobiblos#58, #70). same: kept as that mail's duplicate, nothing counted but the copies it holds beyond the mail's (philobiblos#64) and its lines the mail could not place (maybeMailed.unplaced); another: another purchase, and the next mail that fits it, if any, is asked about. The same to one mail asks about the next that fits what the entry holds beyond it; the same to that one too is 409, to be recorded apart (an entry stands for one mail). An answer about a mail that does not fit now is left aside, and the one that fits is asked about (409; a dry run names it); same with no mail that fits is 409. Two answers about one mail are 400. */
             mailed?: {
                 /** @description maybeMailed.mail */
                 mail: string;
                 /** @enum {unknown} */
                 answer: "same" | "another";
-            };
+            }[];
         };
         /** @description A bookshop's invoice mail counted in the last 30 days that a typed or imported invoice may be (philobiblos#58), or holds, or is part of (philobiblos#64): one holds every copy of the other, at the same total for the copies they share (the books' totals), and the entry's number (if any) is the mail's. */
         MaybeMailed: {
@@ -2055,10 +2189,17 @@ export interface components {
             /** @description the entry holds the mail's copies and this many more: the same counts only these */
             more?: number;
             /**
-             * @description the entry is part of the mail: the same counts nothing
+             * @description the entry is part of the mail: the same counts nothing (but its lines the mail could not place, unplaced)
              * @constant
              */
             part?: true;
+            /** @description with unplaced: which row of the entry each such mail line may be (1 the first), and the title the mail gives it, so a book that only shares a price shows (philobiblos#70) */
+            settles?: {
+                row: number;
+                title: string | null;
+            }[];
+            /** @description copies of the mail's lines Philobiblos could not place that lines of the entry may be, the same copies at the same total (philobiblos#70): the entry counts them either way; the same also settles those lines of the mail, which the Inbox then no longer adds */
+            unplaced?: number;
         };
         EntryAsked: {
             /** @description "Is this the invoice that came by mail on 16 November 2026?", or why it is refused */
@@ -2222,6 +2363,14 @@ export interface components {
                 readonly keyProblem?: "missing" | "unreadable";
             };
             mail?: components["schemas"]["MailSettings"];
+            /** @description Book data and what leaves (ADR 0011, spec §4): Open Library, on unless an admin turns it off; off, its hosts leave the egress allowlist and imports match against the household's books only. Admins change it. */
+            bookData?: {
+                openLibrary?: boolean;
+                /** @description false: PHILOBIBLOS_EGRESS=off, nothing leaves the server whatever the switch says */
+                readonly egress?: boolean;
+                /** @description what leaves for book data now (empty when off): each host and the fields it gets */
+                readonly leaves?: string[];
+            };
         };
         /** @description The IMAP mailbox that receives only the forwarded bookshop mail (ADR 0007), from the environment: its app password or its OAuth tokens are never in the API */
         MailSettings: {
@@ -3875,6 +4024,178 @@ export interface operations {
             };
         };
     };
+    importBooks: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                personId: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": {
+                    /** @description the file's text (UTF-8) */
+                    csv?: string;
+                    /** @description ISBNs or titles, one a line (at most 1,000) */
+                    pasted?: string;
+                    /** @description I own these: every book of it owned, but a row the file says is not */
+                    owned?: boolean;
+                };
+            };
+        };
+        responses: {
+            /** @description Imported; `state: resolving` while Open Library is still asked */
+            201: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["BookImport"] & {
+                        /** @description the file's columns Philobiblos did not read (never kept) */
+                        ignoredColumns: string[];
+                    };
+                };
+            };
+            /** @description Bad request: a file it cannot read whole, past a limit, not UTF-8, or not an export it knows */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Error"];
+                };
+            };
+            401: components["responses"]["Unauthorized"];
+            403: components["responses"]["Forbidden"];
+            /** @description No such person, or another adult */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Error"];
+                };
+            };
+            /** @description Ten imports in an hour */
+            429: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Error"];
+                };
+            };
+        };
+    };
+    listImports: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description OK */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": {
+                        imports: components["schemas"]["BookImport"][];
+                    };
+                };
+            };
+            401: components["responses"]["Unauthorized"];
+            403: components["responses"]["Forbidden"];
+        };
+    };
+    getImport: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                importId: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description OK */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["BookImport"];
+                };
+            };
+            401: components["responses"]["Unauthorized"];
+            403: components["responses"]["Forbidden"];
+            /** @description No such import */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Error"];
+                };
+            };
+        };
+    };
+    acceptImport: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                importId: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: {
+            content: {
+                "application/json": {
+                    bookId?: string;
+                };
+            };
+        };
+        responses: {
+            /** @description Accepted */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": {
+                        confirmed: number;
+                    };
+                };
+            };
+            /** @description Bad request */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Error"];
+                };
+            };
+            401: components["responses"]["Unauthorized"];
+            403: components["responses"]["Forbidden"];
+            /** @description No such import, or no such book in it */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Error"];
+                };
+            };
+        };
+    };
     invitePerson: {
         parameters: {
             query?: never;
@@ -5016,7 +5337,7 @@ export interface operations {
     getInbox: {
         parameters: {
             query?: {
-                filter?: "all" | "ai" | "shared" | "mail";
+                filter?: "all" | "ai" | "shared" | "mail" | "imports";
                 /** @description nextCursor of the page before */
                 cursor?: string;
                 limit?: number;
@@ -5101,7 +5422,7 @@ export interface operations {
                     "application/json": components["schemas"]["Error"];
                 };
             };
-            /** @description Decided already */
+            /** @description Decided already; a held mail not answered yet; or a line a typed invoice holds and counts (philobiblos#70) */
             409: {
                 headers: {
                     [name: string]: unknown;

@@ -18,6 +18,7 @@ import { currencyList } from '../household/currency';
 import { enabledConnectors } from '../connectors/enabled';
 import type { Registry } from '../connectors/load';
 import { mailView } from '../mail/oauth';
+import { BookDataError, bookDataView, checkBookData } from '../books/book-data';
 
 export const ADDRESS_MAX = 300;
 
@@ -41,7 +42,7 @@ function checkOrder(v: unknown): { bookshopEmail?: string | null; deliveryAddres
 export async function libraryRoutes(app: FastifyInstance, cfg: Config, db: Db, connectors: Registry) {
   const fail = (reply: FastifyReply, e: unknown) => {
     if (e instanceof LibraryError) return reply.code(e.status).send({ error: e.message });
-    if (e instanceof SettingsError || e instanceof BudgetError || e instanceof CycleError) return reply.code(400).send({ error: e.message });
+    if (e instanceof SettingsError || e instanceof BudgetError || e instanceof CycleError || e instanceof BookDataError) return reply.code(400).send({ error: e.message });
     if (e instanceof SealKeyMissing) return reply.code(409).send({ error: e.message });
     if (e instanceof MoneyError) return reply.code(e.status).send({ error: e.message });
     if (e instanceof SealError) return reply.code(409).send({ error: 'the sealing key is missing or wrong; see PHILOBIBLOS_SEALING_KEY' });
@@ -77,16 +78,16 @@ export async function libraryRoutes(app: FastifyInstance, cfg: Config, db: Db, c
       // The mailbox as configured in the environment (its password never leaves it), and with XOAUTH2 what connecting
       // allows and whether it is connected (never a token).
       const mail = mailView(db, cfg);
-      return { ...ex.settings, budget: getBudget(db), cycle: cycleView(db, 'monthly'), person: personSettings(getPerson(db, req.caller!.personId)!), order, mail, ai: aiView(db, cfg), money: { ...getMoney(db), currencies: currencyList() } };
+      return { ...ex.settings, budget: getBudget(db), cycle: cycleView(db, 'monthly'), person: personSettings(getPerson(db, req.caller!.personId)!), order, mail, ai: aiView(db, cfg), money: { ...getMoney(db), currencies: currencyList() }, bookData: bookDataView(db, cfg) };
     } catch (e) { return fail(reply, e); }
   });
-  app.patch<{ Body: { person?: unknown; budget?: unknown; order?: unknown; ai?: unknown; cycle?: unknown; money?: unknown } }>('/settings', async (req, reply) => {
+  app.patch<{ Body: { person?: unknown; budget?: unknown; order?: unknown; ai?: unknown; cycle?: unknown; money?: unknown; bookData?: unknown } }>('/settings', async (req, reply) => {
     const body = req.body;
     if (!body || typeof body !== 'object' || Array.isArray(body)) return reply.code(400).send({ error: 'a JSON object is needed' });
     // The household's settings are admins'; parts not stored yet answer 400: never a silent 200.
     const household = Object.keys(body).filter((k) => k !== 'person');
     if (household.length && req.caller!.role !== 'admin') return reply.code(403).send({ error: 'admins change the household\'s settings' });
-    const unstored = household.filter((k) => k !== 'budget' && k !== 'order' && k !== 'ai' && k !== 'cycle' && k !== 'money');
+    const unstored = household.filter((k) => k !== 'budget' && k !== 'order' && k !== 'ai' && k !== 'cycle' && k !== 'money' && k !== 'bookData');
     if (unstored.length) return reply.code(400).send({ error: `not stored yet: ${unstored.join(', ')}` });
     try {
       // All or nothing: both parts are checked before either is written.
@@ -97,8 +98,11 @@ export async function libraryRoutes(app: FastifyInstance, cfg: Config, db: Db, c
       const ai = body.ai === undefined ? null : checkAi(db, cfg, body.ai);
       // The currency never changes under an enabled connector in another one (household/money.ts).
       const money = body.money === undefined ? null : checkMoney(body.money, enabledConnectors(db, connectors).map((e) => ({ name: e.connector.name, currency: e.connector.locale.currency })), getMoney(db));
+      // Open Library on or off (books/book-data.ts): admins, like every household part.
+      const bookData = body.bookData === undefined ? null : checkBookData(body.bookData);
       db.transaction((tx) => {
         ai?.(tx as unknown as Db);
+        bookData?.(tx as unknown as Db);
         money?.(tx as unknown as Db);
         if (body.budget !== undefined) setBudget(tx as unknown as Db, body.budget);
         if (body.cycle !== undefined) setCycle(tx as unknown as Db, body.cycle);

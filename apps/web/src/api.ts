@@ -28,6 +28,7 @@ export type Theme = components['schemas']['Theme'];
 export type Sentence = components['schemas']['Sentence'];
 export type SentenceProposal = components['schemas']['SentenceProposal'];
 export type BookRef = components['schemas']['BookRef'];
+export type BookImport = components['schemas']['BookImport'];
 
 export class ApiError extends Error {
   /** `body`: the server's answer, for a refusal that carries more than its message (a 409 that asks, say). */

@@ -11,7 +11,7 @@
 // - explain: a kept plan's adult picks → the one-line why the plan shows.
 import { lstatSync, openSync, readSync, closeSync, constants, fstatSync } from 'node:fs';
 import { join } from 'node:path';
-import { and, count, desc, eq, gt, gte, inArray, isNull, notInArray, sql } from 'drizzle-orm';
+import { and, count, desc, eq, gt, gte, inArray, isNull, notInArray, or, sql } from 'drizzle-orm';
 import type { Image } from '@philobiblos/contracts';
 import { holdsTakeaways, type Model } from '@philobiblos/ai';
 import type { Config } from '../config';
@@ -171,7 +171,9 @@ export class AiJobs {
     const s = this.start('link');
     if (s.why !== undefined) return done(`books not tagged: ${s.why}`);
     const db = this.db;
-    const tagged = [...new Set([...db.selectDistinct({ id: t.bookIdea.bookId }).from(t.bookIdea).all(), ...db.selectDistinct({ id: t.ideaProposal.bookId }).from(t.ideaProposal).all()].map((r) => r.id))];
+    // A book has ideas once any row names one, except an import's proposals nobody confirmed (private to their importer,
+    // counting nowhere: philobiblos#34 slice 6), which leave the book to the AI for everyone else.
+    const tagged = [...new Set([...db.selectDistinct({ id: t.bookIdea.bookId }).from(t.bookIdea).where(or(isNull(t.bookIdea.importId), eq(t.bookIdea.state, 'confirmed'))).all(), ...db.selectDistinct({ id: t.ideaProposal.bookId }).from(t.ideaProposal).where(or(isNull(t.ideaProposal.importId), eq(t.ideaProposal.state, 'confirmed'))).all()].map((r) => r.id))];
     const adults = household(db).filter((p) => p.role !== 'kid');
     const wanted = db.selectDistinct({ id: t.candidate.bookId }).from(t.candidate)
       .where(and(eq(t.candidate.state, 'active'), inArray(t.candidate.personId, adults.length ? adults.map((p) => p.id) : ['']), tagged.length ? notInArray(t.candidate.bookId, tagged) : undefined)).all().map((r) => r.id);

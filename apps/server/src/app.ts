@@ -26,6 +26,9 @@ import { stubRoutes } from './routes/stubs';
 import { jobRoutes, type JobDeps } from './routes/jobs';
 import { createEgress, egressRules } from './net/egress';
 import { shopHosts } from './connectors/enabled';
+import { openLibraryOn } from './books/book-data';
+import { ImportLookups } from './books/imports';
+import { importRoutes } from './routes/imports';
 import { inboxRoutes } from './routes/inbox';
 import { SHARE_BYTES, SHARE_UPLOADS, ShareProcessor } from './shares/shares';
 import type { runMediaJob } from './media/client';
@@ -52,6 +55,8 @@ export interface BuiltApp {
   app: FastifyInstance; apiRoutes: { method: string; url: string }[];
   /** The book jobs' one HTTP client (its allowlist follows the connectors enabled at each request). */
   egress: Egress;
+  /** Open Library asked about imports, in the background (books/imports.ts); tests wait on it with idle(). */
+  imports: ImportLookups;
 }
 
 export interface AppOptions { connectors?: Registry; ai?: AiJobOptions; push?: Egress; logger?: boolean; shareLimits?: Partial<typeof SHARE_LIMITS>; webauthn?: WebAuthn; jobs?: Partial<JobDeps>; media?: typeof runMediaJob; shareRetryMs?: number;
@@ -66,7 +71,9 @@ export interface AppOptions { connectors?: Registry; ai?: AiJobOptions; push?: E
   /** Tests only: how many links a per-link join limiter counts (routes/join.ts JOIN_LINK_KEYS). */
   joinLinkKeys?: number;
   /** Tests: where join codes go instead of the SMTP server (household/join-code.ts). */
-  sendCode?: (to: string, code: string) => Promise<void> }
+  sendCode?: (to: string, code: string) => Promise<void>;
+  /** Tests only: the imports' Open Library client and pause (books/imports.ts ImportLookups). */
+  imports?: { egress?: Egress; sleep?: (ms: number) => Promise<void> } }
 
 export async function buildApp(cfg: Config, db: Db, opts: AppOptions = {}): Promise<BuiltApp> {
   // The household's settings row, with PHILOBIBLOS_TZ as its zone the first time only (jobs/schedule.ts initHousehold).
@@ -108,8 +115,13 @@ export async function buildApp(cfg: Config, db: Db, opts: AppOptions = {}): Prom
   // The one HTTP client (ADR 0009) for the book jobs: the manifest's hosts, and the price hosts of the bookshop
   // connectors enabled at the moment of each request (none otherwise). The AI's calls have their own clients, one
   // host each (ai/model.ts): Ollama's, or Claude's after the opt-in. Web Push has its own too (push/push.ts).
-  const rules = () => egressRules({ ollamaUrl: cfg.ollamaUrl, shopHosts: shopHosts(enabledConnectors(db, connectors)) });
+  // Open Library only while an admin leaves it on (books/book-data.ts), asked again at each request too.
+  const rules = () => egressRules({ ollamaUrl: cfg.ollamaUrl, shopHosts: shopHosts(enabledConnectors(db, connectors)), openLibrary: openLibraryOn(db) });
   const egress = createEgress({ rules, enabled: cfg.egress, ...opts.egress });
+  // Imports ask Open Library through the same client, in the background, one request at a time (books/imports.ts).
+  const imports = new ImportLookups(db, opts.imports?.egress ?? egress, { on: () => cfg.egress && openLibraryOn(db), sleep: opts.imports?.sleep });
+  app.addHook('onReady', async () => { void imports.kick(); });
+  app.addHook('onClose', async () => imports.close());
   const challenges = new Challenges();
   // XOAUTH2 for the mailbox (mail/oauth.ts): its own token client, which reaches the OAuth client's endpoints only.
   const mailOAuth = new MailOAuth(db, cfg, opts.mailOAuth);
@@ -147,6 +159,7 @@ export async function buildApp(cfg: Config, db: Db, opts: AppOptions = {}): Prom
     await knowledgeRoutes(api, cfg, db);
     await sentenceRoutes(api, cfg, db, sentenceAi);
     await themeRoutes(api, cfg, db);
+    await importRoutes(api, cfg, db, imports);
     await stubRoutes(api, cfg);
     await inboxRoutes(api, cfg, db, shares);
     await pushRoutes(api, cfg, db, push);
@@ -159,5 +172,5 @@ export async function buildApp(cfg: Config, db: Db, opts: AppOptions = {}): Prom
     app.post('/share-target', async (_req, reply) => reply.code(303).header('location', '/share?offline=1').send());
     app.setNotFoundHandler((req, reply) => (req.url.startsWith('/api/') ? reply.code(404).send({ error: 'not found' }) : reply.sendFile('index.html')));
   }
-  return { app, apiRoutes, egress };
+  return { app, apiRoutes, egress, imports };
 }
