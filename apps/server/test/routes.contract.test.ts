@@ -23,7 +23,13 @@ const homerslab = () => loadConfig({ PHILOBIBLOS_MODE: 'homerslab', PHILOBIBLOS_
 const HL_ADULT = { 'x-homerslab-person': 'hl-sam', 'x-homerslab-name': 'Sam', 'x-homerslab-role': 'adult' };
 const HL_KID = { 'x-homerslab-person': 'hl-kid', 'x-homerslab-name': 'Kid 1', 'x-homerslab-role': 'kid' };
 
+/** Under HomersLab with the verified mail address asked (slice 4b): the household's mail-domain rule is served there only. */
+const homerslabMail = () => loadConfig({ PHILOBIBLOS_MODE: 'homerslab', PHILOBIBLOS_EDGE_IDENTITY: 'homerslab-v2', PHILOBIBLOS_TRUSTED_PROXY: '127.0.0.1', PHILOBIBLOS_ORIGIN: ORIGIN, PHILOBIBLOS_DATA_DIR: '/nonexistent' });
+const HL_ONLY = new Set(['getMailRule', 'setMailRule']);
+const HL_ADMIN = { 'x-homerslab-person': 'hl-alex', 'x-homerslab-name': 'Alex', 'x-homerslab-role': 'admin' };
+
 let built: BuiltApp;
+let hlBuilt: BuiltApp;
 let db0: ReturnType<typeof household>;
 let admin: string;
 let adult: string;
@@ -64,8 +70,10 @@ beforeAll(async () => {
   // Imports ask Open Library nothing here (a client that reaches no one; test/imports.test.ts has a stand-in).
   built = await buildApp(standalone(), db0, { webauthn: fakeWebAuthn(), push: nowherePush, mailOAuth: { egress: tokenEndpoint }, imports: { egress: nowherePush } });
   await built.app.ready();
+  hlBuilt = await buildApp(homerslabMail(), household(), { webauthn: fakeWebAuthn(), push: nowherePush });
+  await hlBuilt.app.ready();
 });
-afterAll(() => built.app.close());
+afterAll(async () => { await built.app.close(); await hlBuilt.app.close(); });
 
 const outsider = () => {
   db0.insert(t.person).values({ id: 'p_out', name: 'Pat', role: 'adult', handle: 'pat' }).run();
@@ -91,7 +99,9 @@ describe('contracts/openapi.yaml', () => {
     };
     if (o.op.operationId === 'startMailOAuth') req.payload = JSON.stringify({ accept: mailView(db0, standalone()).oauth!.allowsVersion });
     if (o.op.operationId === 'finishMailOAuth') req.payload = JSON.stringify({ state: new URL((await start()).authorizeUrl).searchParams.get('state'), code: 'contract-code' });
-    const res = await built.app.inject({ ...req, headers: { ...req.headers, ...(isPublic(o) ? {} : { cookie }) } });
+    // The mail-domain rule is HomersLab's (404 standalone): asked of the edge's admin there.
+    const res = HL_ONLY.has(o.op.operationId!) ? await hlBuilt.app.inject({ ...req, headers: { ...req.headers, ...HL_ADMIN } })
+      : await built.app.inject({ ...req, headers: { ...req.headers, ...(isPublic(o) ? {} : { cookie }) } });
     if (!isPublic(o)) expect(res.statusCode, res.body).toBeLessThan(300);
     // A JSON answer validates against its schema; the list's CSV is text (its own tests: no-shop.test.ts).
     const json = String(res.headers['content-type'] ?? '').startsWith('application/json');

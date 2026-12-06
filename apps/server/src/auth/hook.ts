@@ -16,7 +16,8 @@ import type { Config } from '../config';
 import type { Db } from '../db/open';
 import * as t from '../db/schema';
 import { getPerson } from '../household/people';
-import { anyPerson, arrive, lapseWaiting } from '../household/waiting';
+import { anyPerson, lapseWaiting } from '../household/waiting';
+import { arriveFromEdge } from '../household/edge-mail';
 import { hasLapsed } from '../household/waiting-rows';
 import { resolveIdentity } from '../identity';
 import { requestSession } from './cookie';
@@ -38,7 +39,7 @@ const SAFE = new Set(['GET', 'HEAD', 'OPTIONS']);
 export const WAITING_ANSWER = { error: 'an admin of the household has not let you in yet', waiting: true } as const;
 
 export interface AuthHookOptions {
-  /** A new person waits (HomersLab: the edge sent them for the first time): the admins are told. */
+  /** A new person waits (HomersLab: the edge sent them for the first time), or a rule let them in: the admins are told. */
   joined?: () => void;
 }
 
@@ -85,8 +86,11 @@ export function authHook(cfg: Config, db: Db, o: AuthHookOptions = {}) {
       const identity = resolveIdentity(cfg, req.socket.remoteAddress, req.headers);
       if (identity) {
         if (!identity.role) return reply.code(403).send({ error: 'not allowed' });
-        const a = arrive(db, { ...identity, role: identity.role });
+        // With the household's mail-domain rule (household/edge-mail.ts, slice 4b).
+        const a = arriveFromEdge(cfg, db, { ...identity, role: identity.role });
         if (a.kind === 'refused') return reply.code(403).send({ error: 'not allowed' });
+        // The rule let them in just now: the admins are told, as for a join link's rules.
+        if (a.kind === 'member' && a.admitted) o.joined?.();
         if (a.kind === 'waiting') {
           if (a.joined) o.joined?.();
           return reply.code(403).send(WAITING_ANSWER);
@@ -127,7 +131,8 @@ export function requireAdmin(req: FastifyRequest, reply: FastifyReply): boolean 
  * The contract Philobiblos expects from homeward#253 (docs/security.md "Fresh sign-in under HomersLab"): the manifest
  * asks `identity.authTime: true`; the edge then deletes any `X-HomersLab-Auth-Time` a client sends and sets its own, the
  * IdP's `auth_time` of the person's session in Unix seconds, and promises it with `PHILOBIBLOS_EDGE_IDENTITY=homerslab-v2`.
- * Only then will this read the header (from PHILOBIBLOS_TRUSTED_PROXY only, one value, digits only, not in the future,
+ * homerslab-v2 alone is not that promise (slice 4b's manifest asks v2 for the verified mail address only: config.ts
+ * EDGE_ASKS has no authTime). Only once the manifest asks it too will this read the header (from PHILOBIBLOS_TRUSTED_PROXY only, one value, digits only, not in the future,
  * at most FRESH_MINUTES old); until that release it is never read.
  */
 export function requireFreshSignIn(req: FastifyRequest, reply: FastifyReply): boolean {

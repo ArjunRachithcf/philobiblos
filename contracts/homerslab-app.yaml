@@ -19,7 +19,13 @@ env:
 identity:
   # Required of HomersLab, not set by Philobiblos: the edge deletes every X-HomersLab-* header a client sends and sets the
   # three below itself (HomersLab #236). HomersLab answers by setting PHILOBIBLOS_EDGE_IDENTITY to this value.
-  edge: homerslab-v1
+  # homerslab-v2 is v1 plus the headers an app asks for (ArjunRachithcf/homeward#248): a Homeward without it refuses
+  # this manifest at load (fails closed). Philobiblos still starts on homerslab-v1, without the mail-domain rule.
+  edge: homerslab-v2
+  # X-HomersLab-Email: the person's mail address once their sign-in verified it, absent otherwise (never empty, never an
+  # address nobody verified), for the household's mail-domain rule (philobiblos#34 slice 4b). Read only from
+  # PHILOBIBLOS_TRUSTED_PROXY and only as one plain address; without it the person waits for an admin.
+  email: true
   # All three are trusted only from PHILOBIBLOS_TRUSTED_PROXY; a person is added to Philobiblos the first time HomersLab sends
   # them, with exactly the role HomersLab sends (admin | adult | kid; anything else: 403), and their name and role
   # follow HomersLab on every request.

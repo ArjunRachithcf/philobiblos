@@ -274,6 +274,24 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/people/mail-rule": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** Admins, under HomersLab (philobiblos#34 slice 4b): the household's mail-domain rule. Whoever the edge sends with an address their sign-in verified at exactly this domain (X-HomersLab-Email, ArjunRachithcf/homeward#248) is let in at once, as an adult, never an admin; everyone else waits. 404 standalone (a join link holds its own rule there), and under HomersLab while the manifest does not ask the edge for the address. */
+        get: operations["getMailRule"];
+        /** Admins, under HomersLab: sets the rule (a domain; never a public mail provider's: 400) or removes it (null). Setting it lets people in, so it needs a fresh sign-in: the edge's recent sign-in signal (ArjunRachithcf/homeward#253), refused (403) until the edge sends it. Removing it only narrows: no fresh sign-in, and the addresses kept for waiting people go with it. */
+        put: operations["setMailRule"];
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/people/join-links": {
         parameters: {
             query?: never;
@@ -1575,10 +1593,14 @@ export interface components {
             fromHomeNetwork: boolean | null;
             /** @description whether they matched their link's own rules (its ranges inside the home network); null: the link has none beyond the household's, or from Homeward. Never a reason to approve by itself */
             matchesRules: boolean | null;
-            /** @description the address a code verified for their link's mail-domain rule (slice 4a; 4b: the edge's); kept on the request alone, gone once they are decided or lapse */
+            /** @description the address a code verified for their link's mail-domain rule (slice 4a); under HomersLab, the address the edge passes as verified, while the household's mail-domain rule is set (slice 4b: an address at another domain, since one at the rule's is let in). Kept on the request alone, gone once they are decided or lapse */
             verifiedAddress: string | null;
             /** @description under HomersLab, false unless their Homeward role is admin (the ceiling) */
             mayBeAdmin: boolean;
+        };
+        MailRule: {
+            /** @description the domain a verified address must be at; null: no rule (everyone the edge sends waits for an admin) */
+            domain: string | null;
         };
         HomeNetworks: {
             /** @description slice 4a, what leaves: the SMTP server a mail-domain rule's codes go through (the address and a 6-digit code); null: SMTP unset, the rule is not offered */
@@ -1642,6 +1664,12 @@ export interface components {
                 at: string | null;
                 /** @description slice 4a: the mail domain that matched (never the address); null: none */
                 domain: string | null;
+            } | null;
+            /** @description admins only, in /me's household list, under HomersLab: let in by the household's mail-domain rule (slice 4b), the edge having verified their address at that domain; absent everywhere else */
+            letInByMailRule?: {
+                /** @description the domain that matched (never the address) */
+                domain: string;
+                at: string | null;
             } | null;
         };
         PersonInput: {
@@ -3205,6 +3233,83 @@ export interface operations {
             401: components["responses"]["Unauthorized"];
             403: components["responses"]["Forbidden"];
             /** @description Under HomersLab */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Error"];
+                };
+            };
+        };
+    };
+    getMailRule: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description OK */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["MailRule"];
+                };
+            };
+            401: components["responses"]["Unauthorized"];
+            403: components["responses"]["Forbidden"];
+            /** @description Standalone, or the rule is not offered */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Error"];
+                };
+            };
+        };
+    };
+    setMailRule: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": {
+                    domain: string | null;
+                };
+            };
+        };
+        responses: {
+            /** @description OK */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["MailRule"];
+                };
+            };
+            /** @description Not a domain, or a public mail provider's */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Error"];
+                };
+            };
+            401: components["responses"]["Unauthorized"];
+            403: components["responses"]["Forbidden"];
+            /** @description Standalone, or the rule is not offered */
             404: {
                 headers: {
                     [name: string]: unknown;

@@ -9,7 +9,8 @@ import { findInvite, openRecovery, removeSetupLink, spendInvites, useInvite } fr
 import { clearSessionCookies, endRequestSessions, requestSession, startSession } from '../auth/cookie';
 import { passkeyLabel, passkeyRow, type Challenges, type WebAuthn } from '../auth/webauthn';
 import { getPerson, setupNeeded, suggestHandle, view } from '../household/people';
-import { anyPerson, arrive, lapseWaiting } from '../household/waiting';
+import { anyPerson, lapseWaiting } from '../household/waiting';
+import { arriveFromEdge } from '../household/edge-mail';
 import { hasLapsed } from '../household/waiting-rows';
 import { resolveIdentity } from '../identity';
 
@@ -38,8 +39,8 @@ export async function authRoutes(app: FastifyInstance, cfg: Config, db: Db, weba
       p = personId ? anyPerson(db, personId) ?? null : null;
     } else {
       const id = resolveIdentity(cfg, req.socket.remoteAddress, req.headers);
-      const a = id?.role ? arrive(db, { ...id, role: id.role }) : null;
-      if (a?.kind === 'waiting' && a.joined) joined?.();
+      const a = id?.role ? arriveFromEdge(cfg, db, { ...id, role: id.role }) : null;
+      if ((a?.kind === 'waiting' && a.joined) || (a?.kind === 'member' && a.admitted)) joined?.();
       if (a?.kind === 'waiting') return { ...base, signedIn: true, waiting: true, ...(a.person ? { person: view(db, a.person) } : {}) };
       p = a?.kind === 'member' ? a.person : null;
     }

@@ -165,6 +165,10 @@ export const householdSettings = sqliteTable('household_settings', {
   // openlibrary.org, covers' ids for covers.openlibrary.org); 0 keeps every match local and both hosts off the egress
   // allowlist. Admins turn it off in Settings ("Book data and what leaves").
   openLibrary: integer('open_library').notNull().default(1),
+  // The mail-domain rule under HomersLab (ADR 0011, philobiblos#34 slice 4b, household/edge-mail.ts): whoever the edge
+  // sends with a verified address at exactly this domain is let in at once as an adult. Null: no rule. Matches no one
+  // unless the manifest asks the edge for the address, and never a public mail provider's domain.
+  edgeMailDomain: text('edge_mail_domain'),
 }, (t) => [
   check('household_settings_one', sql`${t.id} = 1`),
   check('household_settings_ai_provider', sql`${t.aiProvider} IN ('claude','ollama','none')`),

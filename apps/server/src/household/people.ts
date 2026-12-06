@@ -35,11 +35,16 @@ export function view(db: Db, p: Person): PersonView {
 
 /**
  * view() plus what only an admin sees (the household list of /me, for an admin caller only): whether a join link's rules
- * let them in, when, and whose link (the admin's name; null once they are gone).
+ * let them in, when, and whose link (the admin's name; null once they are gone); or, under HomersLab, whether the
+ * household's mail-domain rule did (slice 4b: the domain that matched, never the address).
  */
 export function adminView(db: Db, p: Person): PersonView {
   const by = p.admittedBy ? db.select({ name: t.person.name }).from(t.person).where(eq(t.person.id, p.admittedBy)).get()?.name ?? null : null;
-  return { ...view(db, p), letInByLink: p.admittedLink ? { linkId: p.admittedLink, by, at: p.arrivedAt, domain: p.admittedDomain } : null };
+  return {
+    ...view(db, p),
+    letInByLink: p.admittedLink ? { linkId: p.admittedLink, by, at: p.arrivedAt, domain: p.admittedDomain } : null,
+    letInByMailRule: !p.admittedLink && p.externalId && p.admittedDomain ? { domain: p.admittedDomain, at: p.arrivedAt } : null,
+  };
 }
 
 /** The household's members (a waiting person is not one: household/waiting.ts). */

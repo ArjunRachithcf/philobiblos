@@ -132,6 +132,7 @@ CREATE TABLE household_settings (
   price_high_c      INTEGER,                    -- the household's own price limits (philobiblos#40), hundredths: above high a book is dear,
   price_max_c       INTEGER,                    -- above max an adult's candidate is left out; both null = they follow the unknown price
   open_library      INTEGER NOT NULL DEFAULT 1, -- 1: book data from Open Library (ISBNs and titles leave); 0: matching is local only (philobiblos#34 slice 6)
+  edge_mail_domain  TEXT,                       -- HomersLab's mail-domain rule (slice 4b): a verified address there (X-HomersLab-Email) is an adult at once; NULL: none
   CHECK ((price_high_c IS NULL AND price_max_c IS NULL) OR (price_high_c IS NOT NULL AND price_max_c IS NOT NULL AND price_high_c BETWEEN 1 AND price_max_c AND price_max_c <= 1000000000000))
 );
 

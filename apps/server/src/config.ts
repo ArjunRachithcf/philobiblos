@@ -59,6 +59,18 @@ export interface Config {
    * (net/proxy.ts clientAddress). null: none, every client is the connection's address.
    */
   trustedProxy: Cidr[] | null;
+  /**
+   * Under HomersLab, the identity contract HomersLab promised (PHILOBIBLOS_EDGE_IDENTITY, one of EDGE_IDENTITIES); null
+   * standalone.
+   */
+  edgeIdentity: EdgeIdentity | null;
+  /**
+   * Whether the edge tells Philobiblos a person's verified mail address (X-HomersLab-Email, philobiblos#34 slice 4b,
+   * ArjunRachithcf/homeward#248): only under HomersLab, only when the manifest asks for it (EDGE_ASKS.email) and only on
+   * the contract that carries it (homerslab-v2). False: the header is never read and the household's mail-domain rule
+   * is not offered.
+   */
+  edgeEmail: boolean;
   webDir: string | null;
   /** The address people open (scheme, host, port): WebAuthn's origin and relying party, and the Origin requests must carry. */
   origin: string;
@@ -112,8 +124,8 @@ export interface Config {
   /**
    * The public mail providers' domains (anyone can have an address there), which a mail-domain rule cannot accept
    * automatically: the list that ships (PHILOBIBLOS_PUBLIC_MAIL_DOMAINS_FILE, the repository's
-   * mail-providers/public-domains.txt; /app/mail-providers/public-domains.txt in the image). Read only when SMTP is set;
-   * empty otherwise.
+   * mail-providers/public-domains.txt; /app/mail-providers/public-domains.txt in the image). Read only when SMTP is set
+   * (standalone) or the edge tells the verified address (edgeEmail); empty otherwise.
    */
   publicMailDomains: ReadonlySet<string>;
 }
@@ -121,9 +133,25 @@ export interface Config {
 /**
  * What HomersLab's edge must promise before Philobiblos trusts its identity headers (HomersLab #236): it deletes every
  * X-HomersLab-* header a client sends and sets X-HomersLab-Person, -Name and -Role itself. HomersLab sets
- * PHILOBIBLOS_EDGE_IDENTITY to this value once its edge does that; until then homerslab mode does not start.
+ * PHILOBIBLOS_EDGE_IDENTITY to the manifest's `identity.edge` once its edge does that; until then homerslab mode does not
+ * start. EDGE_IDENTITY is the one the manifest asks (contracts/homerslab-app.yaml, a test holds them equal):
+ * `homerslab-v2` is v1 plus the headers an app asks for (ArjunRachithcf/homeward#248, #253).
+ *
+ * `homerslab-v1` is still accepted: the same promise, without anything an app asks for. Philobiblos then reads nothing
+ * beyond Person, Name and Role (EDGE_ASKS counts only on v2), so the mail-domain rule is not offered and people wait.
  */
-export const EDGE_IDENTITY = 'homerslab-v1';
+export const EDGE_IDENTITY = 'homerslab-v2';
+export const EDGE_IDENTITIES = ['homerslab-v1', 'homerslab-v2'] as const;
+export type EdgeIdentity = (typeof EDGE_IDENTITIES)[number];
+
+/**
+ * What the manifest asks the edge for beyond v1 (contracts/homerslab-app.yaml `identity`; a test holds them equal):
+ * - `email`: the person's verified mail address, X-HomersLab-Email (philobiblos#34 slice 4b), for the household's
+ *   mail-domain rule.
+ * Not `authTime` (homeward#253): until the manifest asks it, X-HomersLab-Auth-Time is never read (auth/hook.ts
+ * requireFreshSignIn), whatever the contract.
+ */
+export const EDGE_ASKS = { email: true } as const;
 
 export function loadConfig(given: NodeJS.ProcessEnv = process.env): Config {
   // SHELF_* is still read for one release, and the image's defaults apply here (packages/contracts/src/env.ts).
@@ -137,9 +165,12 @@ export function loadConfig(given: NodeJS.ProcessEnv = process.env): Config {
   const port = Number(env.PHILOBIBLOS_PORT ?? 8080);
   // Under HomersLab the address is HomersLab's to give; a guess would make every passkey and Origin check wrong.
   if (mode === 'homerslab' && !env.PHILOBIBLOS_ORIGIN) throw new Error('PHILOBIBLOS_ORIGIN must be set in homerslab mode');
-  if (mode === 'homerslab' && env.PHILOBIBLOS_EDGE_IDENTITY !== EDGE_IDENTITY) {
-    throw new Error(`homerslab mode needs an edge that strips and sets the X-HomersLab-* headers (HomersLab #236): PHILOBIBLOS_EDGE_IDENTITY=${EDGE_IDENTITY}`);
+  const edgeIdentity = mode === 'homerslab' ? EDGE_IDENTITIES.find((e) => e === env.PHILOBIBLOS_EDGE_IDENTITY) ?? null : null;
+  if (mode === 'homerslab' && !edgeIdentity) {
+    throw new Error(`homerslab mode needs an edge that strips and sets the X-HomersLab-* headers (HomersLab #236): PHILOBIBLOS_EDGE_IDENTITY=${EDGE_IDENTITY} (or ${EDGE_IDENTITIES[0]})`);
   }
+  // The verified mail address: only what the manifest asks, only on the contract that carries it.
+  const edgeEmail = edgeIdentity === 'homerslab-v2' && EDGE_ASKS.email;
   const trustedProxy = parseTrustedProxy(env.PHILOBIBLOS_TRUSTED_PROXY);
   if (mode === 'homerslab' && !trustedProxy) throw new Error('PHILOBIBLOS_TRUSTED_PROXY must be set in homerslab mode');
   // Under HomersLab it names who may send X-HomersLab-Person: the edge's one address, never a range a neighbour is in.
@@ -160,6 +191,8 @@ export function loadConfig(given: NodeJS.ProcessEnv = process.env): Config {
     currency: parseCurrency(env.PHILOBIBLOS_CURRENCY),
     locale: parseLocaleEnv(env.PHILOBIBLOS_LOCALE),
     trustedProxy,
+    edgeIdentity,
+    edgeEmail,
     webDir: env.PHILOBIBLOS_WEB_DIR ?? null,
     origin: origin.origin,
     rpId: origin.hostname,
@@ -174,7 +207,7 @@ export function loadConfig(given: NodeJS.ProcessEnv = process.env): Config {
     pushHosts: parsePushHosts(env.PHILOBIBLOS_PUSH_HOSTS),
     arcSealers: (env.PHILOBIBLOS_MAIL_ARC_SEALERS ?? '').split(',').map((d) => d.trim().toLowerCase()).filter(Boolean),
     smtp,
-    publicMailDomains: smtp ? readPublicMailDomains(env.PHILOBIBLOS_PUBLIC_MAIL_DOMAINS_FILE || fileURLToPath(new URL('../../../mail-providers/public-domains.txt', import.meta.url))) : new Set(),
+    publicMailDomains: smtp || edgeEmail ? readPublicMailDomains(env.PHILOBIBLOS_PUBLIC_MAIL_DOMAINS_FILE || fileURLToPath(new URL('../../../mail-providers/public-domains.txt', import.meta.url))) : new Set(),
     connectorDirs: {
       builtin: env.PHILOBIBLOS_BUILTIN_CONNECTORS_DIR === 'none' ? null : resolve(env.PHILOBIBLOS_BUILTIN_CONNECTORS_DIR || fileURLToPath(new URL('../../../connectors', import.meta.url))),
       local: env.PHILOBIBLOS_CONNECTORS_DIR ? resolve(env.PHILOBIBLOS_CONNECTORS_DIR) : null,

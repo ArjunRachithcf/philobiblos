@@ -126,6 +126,11 @@ These follow from the answers above and are the maintainer's to change:
 - **Every approve and decline needs a fresh sign-in**, in both modes; under HomersLab "fresh" is the edge's recent
   sign-in signal (ArjunRachithcf/homeward#253), and without it approve and decline are refused (no step-up of
   Philobiblos's own).
+- **Under HomersLab the mail-domain rule is the household's** (philobiblos#34 slice 4b): Homeward has no join links, so
+  an admin sets one domain on People; whoever the edge sends with a verified address there is an adult at once, also
+  after waiting, and everyone else waits. Setting it needs a fresh sign-in; removing it does not (it only narrows).
+- **Philobiblos's manifest asks `identity: {edge: homerslab-v2, email: true}`** (slice 4b, ArjunRachithcf/homeward#248):
+  a Homeward without it refuses the manifest, and Philobiblos on `homerslab-v1` starts without the rule.
 - **A picked or typed theme stays private to its owner** until shared: not in the shared vocabulary, never merged,
   renamed or seen by anyone else (Q6).
 
