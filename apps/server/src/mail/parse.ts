@@ -171,15 +171,15 @@ export function isbn13(s: string): string | undefined {
 }
 
 /**
- * The text's own lines: NFKC, format characters gone, trimmed; the quoted request (from the first reply marker on,
- * and `>` lines) left out. Null when there are too many lines or one too long holds an amount.
+ * The text's own lines: NFKC, invisible characters gone (format and default-ignorable ones), trimmed; the quoted
+ * request (from the first reply marker on, and `>` lines) left out. Null when there are too many lines or one too long holds an amount.
  */
 export function ownLines(text: string, r: Pick<MailRules, 'hasAmount' | 'reply'>): string[] | null {
   const all = text.split(/\r?\n/);
   if (all.length > LIMITS.lines) return null;
   const out: string[] = [];
   for (const raw of all) {
-    const l = raw.normalize('NFKC').replace(/\p{Cf}/gu, '').replace(/\s+/g, ' ').trim();
+    const l = raw.normalize('NFKC').replace(/[\p{Cf}\p{Default_Ignorable_Code_Point}]/gu, '').replace(/\s+/g, ' ').trim();
     if (l.length > LIMITS.lineChars) { if (r.hasAmount(l)) return null; continue; }
     if (r.reply.some((isMarker) => isMarker(l))) break;
     if (l.startsWith('>')) continue;

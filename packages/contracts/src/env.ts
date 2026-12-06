@@ -1,11 +1,13 @@
 // The environment, read under the app's name (philobiblos#30). The app was called Shelf; its settings were SHELF_*.
 // For one release (every 0.1.x; gone in 0.2.0, test/env.test.ts holds that date) a SHELF_* name is still read as its
 // PHILOBIBLOS_* name, with one warning per process that names the old variables (never their values: some are secrets).
-// When both are set, the PHILOBIBLOS_* one wins and the warning says the old one was ignored. An empty value is no value:
-// it never hides an old name that is set, nor an image default (an empty data folder or database file would open a new,
-// empty database somewhere else). And the names that set one thing together are one setting (SETTINGS below): once any
-// new name of a setting is set, every old name of that setting is ignored, so old and new never mix (an old database
-// file next to a new data folder).
+// When both are set, the PHILOBIBLOS_* one wins and the warning says the old one was ignored. An empty value (or one of
+// white space only) is no value: it never hides an old name that is set, of the same name or another of its setting, nor
+// an image default (an empty data folder or database file would open a new, empty database somewhere else). Such a blank
+// new name is dropped before any old name is read: PHILOBIBLOS_DB_FILE=" " beside SHELF_DATA_DIR opens the old folder's
+// database (SHELF_DB_FILE, if also set, names it), whatever the order of the names. And the names that set one thing
+// together are one setting (SETTINGS below): once any new name of a setting is set, every old name of that setting is
+// ignored, so old and new never mix (an old database file next to a new data folder).
 //
 // The image's own defaults (the folders, the address it listens on) are applied here, after the old names, and not
 // with the Dockerfile's ENV: an ENV PHILOBIBLOS_DATA_DIR would win over a household's SHELF_DATA_DIR and open an empty
@@ -39,7 +41,8 @@ export const SETTINGS: readonly (readonly string[])[] = [
 ];
 
 type Env = Record<string, string | undefined>;
-const set = (v: string | undefined): v is string => v !== undefined && v !== '';
+/** A value is set when it holds more than white space (philobiblos#33: " " next to an old name would open a folder named " "). */
+const set = (v: string | undefined): v is string => v !== undefined && v.trim() !== '';
 type Warn = (message: string) => void;
 
 let warned = false;
@@ -52,10 +55,17 @@ const defaultWarn: Warn = (m) => process.emitWarning(m, { type: 'DeprecationWarn
 export function resolveEnv(env: Env = process.env, warn: Warn = defaultWarn): Env {
   const out: Env = { ...env };
   const read: string[] = [], ignored: string[] = [];
-  const newSet = (suffix: string) => {
-    const group = SETTINGS.find((g) => g.includes(suffix)) ?? [suffix];
-    return group.some((s) => set(env[ENV_PREFIX + s]));
-  };
+  const groupOf = (suffix: string) => SETTINGS.find((g) => g.includes(suffix)) ?? [suffix];
+  const newSet = (suffix: string) => groupOf(suffix).some((s) => set(env[ENV_PREFIX + s]));
+  const oldSet = (suffix: string) => groupOf(suffix).some((s) => set(env[LEGACY_ENV_PREFIX + s]));
+  // First, before any old name is copied: a blank new name (empty, or white space only) of a setting an old name will
+  // set goes, so it never wins over the old one where the setting is picked (an old key file beside
+  // PHILOBIBLOS_SEALING_KEY=" "; philobiblos#33). Done apart, so the order of the names never matters.
+  for (const [k, v] of Object.entries(env)) {
+    if (!k.startsWith(ENV_PREFIX) || set(v)) continue;
+    const suffix = k.slice(ENV_PREFIX.length);
+    if (oldSet(suffix) && !newSet(suffix)) delete out[k];
+  }
   for (const [k, v] of Object.entries(env)) {
     if (!k.startsWith(LEGACY_ENV_PREFIX) || !set(v)) continue;
     const suffix = k.slice(LEGACY_ENV_PREFIX.length);

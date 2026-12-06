@@ -900,8 +900,11 @@ describe('a mail still waiting decides only whether another is held, never what 
     expect(card(1).typed).toMatchObject({ totalC: 3190 });
     expect(card(1).typed).not.toHaveProperty('more');
     expect(card(0).typed).toMatchObject({ totalC: 3190, part: true });
+    expect(card(0).typed).not.toHaveProperty('gone');
     answerTyped(db, 'p_sam', at(db, 1), { answer: 'same' }, LATER);
     expect(tides(db)).toBe(1);
+    // Nothing of the typed one is left for the first mail: its card says so, and offers only another purchase (philobiblos#70).
+    expect(card(0).typed).toMatchObject({ totalC: 0, gone: true });
     expectError(() => answerTyped(db, 'p_sam', at(db, 0), { answer: 'same' }, LATER), InboxError, 409, /no longer fits/);
     answerTyped(db, 'p_sam', at(db, 0), { answer: 'another' }, LATER);
     expect(tides(db)).toBe(2);

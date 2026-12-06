@@ -211,8 +211,9 @@ A connector is **data only**, and it cannot loosen a rule of the core:
 - **No new settings.** Every object of the schema refuses keys it does not name: a connector cannot allow unsigned
   mail, a private address, a redirect to another host or another mail size.
 - **Plain YAML.** No aliases, anchors, tags, merge keys or duplicate keys; at most 64 KB; a plain file in a plain
-  folder (a symbolic link is refused); UTF-8. No control or format characters in its words (a right-to-left override
-  would show a name reversed in Settings; a zero-width space would make a phrase that never matches).
+  folder (a symbolic link is refused); UTF-8. No control, format or other invisible characters in its words (`\p{Cf}` and
+  `\p{Default_Ignorable_Code_Point}`: a right-to-left override would show a name reversed in Settings; a zero-width
+  space, a combining grapheme joiner, a Hangul filler or a variation selector would make a phrase that never matches).
 - **A known currency.** `locale.currency` is an ISO 4217 code the server knows, and the connector counts only while it is
   the household's currency.
 - **Markup only as data.** `markup` and `kind: jsonld` read schema.org JSON-LD blocks (at most 8, 256 K characters

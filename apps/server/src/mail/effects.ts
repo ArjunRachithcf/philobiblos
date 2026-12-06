@@ -72,17 +72,22 @@ const SUBJECTS = Object.values(LETTERS).map((l) => {
   const months = l.months.map(plain);
   return {
     months,
-    re: new RegExp(`(?<![\\p{L}\\p{N}])${l.subject.split(/(\{month\}|\{year\})/).map((p) => (p === '{month}' ? `(?<month>${months.map(literal).join('|')})` : p === '{year}' ? '(?<year>\\d{4})' : literal(plain(p)))).join('')}(?![\\p{L}\\p{N}])`, 'u'),
+    re: new RegExp(`(?<![\\p{L}\\p{N}])${l.subject.split(/(\{month\}|\{year\})/).map((p) => (p === '{month}' ? `(?<month>${months.map(literal).join('|')})` : p === '{year}' ? '(?<year>\\d{4})' : literal(plain(p)))).join('')}(?![\\p{L}\\p{N}])`, 'gu'),
   };
 });
 
-/** "Re: Book order, November 2026" → "2026-11", in any language Compose writes a letter in (locales/). */
+/**
+ * "Re: Book order, November 2026" → "2026-11", in any language Compose writes a letter in (locales/). A subject that
+ * names more than one month (two languages' subjects, or one twice with two months) names none: null, never the
+ * first language's (philobiblos#68).
+ */
 export function monthOfSubject(subject: string | null): string | null {
-  for (const s of SUBJECTS) {
-    const g = s.re.exec(plain(subject ?? ''))?.groups;
-    if (g) return `${g.year}-${String(s.months.indexOf(g.month!) + 1).padStart(2, '0')}`;
+  const s = plain(subject ?? '');
+  const found = new Set<string>();
+  for (const l of SUBJECTS) {
+    for (const m of s.matchAll(l.re)) found.add(`${m.groups!.year}-${String(l.months.indexOf(m.groups!.month!) + 1).padStart(2, '0')}`);
   }
-  return null;
+  return found.size === 1 ? [...found][0]! : null;
 }
 
 function tiedOrder(tx: Tx, m: VerifiedMail) {
