@@ -13,7 +13,7 @@ import { themeLanguage } from '../knowledge/themes';
 import { SENTENCE_AI_DAY, aiReadsToday, landProposals, plainMatch, vocabularyFor, waitingSentences } from '../knowledge/sentences';
 import { address, type AiJobOptions } from './jobs';
 import { modelFor } from './model';
-import { AiBudget, runAi } from './run';
+import { AiBudget, inputKey, runAi } from './run';
 import { getAi } from './settings';
 import { claudeMayReadSentences } from '../library/settings';
 
@@ -69,7 +69,7 @@ export class SentenceAi {
       try {
         // Whose request it serves: the sentence's person, so its stored answer is reused for nobody else.
         const { runId, output } = await runAi(this.db, model, 'readSentence', sentenceInput(this.db, person, row.text, this.language, this.now()), {
-          budget: this.o.budget?.() ?? new AiBudget(2, 40_000), personId: person.id, address: address(this.db, this.cfg), now: this.o.now,
+          budget: this.o.budget?.() ?? new AiBudget(2, 40_000), personId: person.id, address: address(this.db, this.cfg), inputKey: inputKey(this.cfg), now: this.o.now,
         });
         landProposals(this.db, row.id, output, 'ai', runId, this.now());
       } catch {

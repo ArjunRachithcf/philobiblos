@@ -1,6 +1,7 @@
 // The AI's jobs (M3 g): what each sends, for whom, and where its output lands (docs/security.md). Every model is a fake
 // that keeps the requests it was sent, so each test sees exactly what would have left Philobiblos. Every caption, mail line and
 // PDF row here is invented; the injection fixtures are text a hostile post or mail could carry.
+import { createHash, createHmac } from 'node:crypto';
 import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
@@ -8,7 +9,7 @@ import { eq } from 'drizzle-orm';
 import { afterEach, describe, expect, it } from 'vitest';
 import { fakeModel, type Model, type ModelRequest } from '@philobiblos/ai';
 import { AiJobs } from '../src/ai/jobs';
-import { AiBudget } from '../src/ai/run';
+import { AiBudget, inputKey } from '../src/ai/run';
 import { loadConfig } from '../src/config';
 import type { Db } from '../src/db/open';
 import * as t from '../src/db/schema';
@@ -90,6 +91,17 @@ describe('data minimisation and private_to, per job', () => {
     const all = sent(m);
     for (const n of NAMES) expect(all).not.toMatch(new RegExp(`\\b${n}\\b`));
     expect(all).not.toMatch(/Rosenweg|Musterdorf|p_alex|p_sam/);
+    // Every job's run is keyed (philobiblos#89): its input hash is the HMAC of its request under the key derived from the
+    // sealing key, never the request's plain SHA-256 (which would confirm a guessed takeaway in a copy of the database).
+    const sha = (x: string | Buffer) => createHash('sha256').update(x).digest('hex');
+    const key = inputKey(cfg);
+    const rows = db.select().from(t.aiRun).all();
+    expect(new Set(rows.map((r) => r.job))).toEqual(new Set(['extractTitles', 'tagBook', 'proposeLinks', 'suggestNext', 'explainPick', 'checkRedundant']));
+    for (const row of rows) {
+      const wholes = m.requests.filter((r) => r.job === row.job).map((r) => JSON.stringify([r.job, row.promptVersion, 'fake', row.model, r.system, r.user, r.images.map((i) => sha(Buffer.from(i.base64, 'base64')))]));
+      expect(wholes.map((w) => createHmac('sha256', key).update(w).digest('hex')), row.job).toContain(row.inputHash);
+      expect(wholes.map(sha), row.job).not.toContain(row.inputHash);
+    }
   });
 
   it('proposeLinks: only that person\'s read books; their takeaways only if they turned it on; the links private to them then', async () => {
