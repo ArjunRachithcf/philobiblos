@@ -1,7 +1,7 @@
 // What the AI may know of a person's reading (ADR 0009, contracts/ai-plugin.md): the one place that reads takeaways
 // for an AI job. Read books with their ideas always (book metadata and idea names); a takeaway only when that person
 // has turned on `takeawaysToAi`, whichever provider runs (Ollama is local, but it is still an AI reading them).
-import { and, eq, inArray, or } from 'drizzle-orm';
+import { and, eq, inArray, or, isNull } from 'drizzle-orm';
 import type { Db } from '../db/open';
 import * as t from '../db/schema';
 import { getPerson } from '../household/people';
@@ -38,9 +38,10 @@ export function purgeTakeawayRuns(db: Db, personId: string): number {
   db.transaction((tx) => {
     // Undecided: gone. Decided: kept (a person decided), still private to them, the reason replaced by a neutral one.
     tx.delete(t.bookLink).where(and(fromThem(t.bookLink.aiRunId, t.bookLink.privateTo), eq(t.bookLink.state, 'proposed'))).run();
-    tx.delete(t.bookIdea).where(and(fromThem(t.bookIdea.aiRunId, t.bookIdea.privateTo), eq(t.bookIdea.state, 'proposed'))).run();
+    // An import's proposals are private to its importer too, but come from book data, not takeaways: they stay.
+    tx.delete(t.bookIdea).where(and(fromThem(t.bookIdea.aiRunId, t.bookIdea.privateTo), eq(t.bookIdea.state, 'proposed'), isNull(t.bookIdea.importId))).run();
     const ideaProposals = runs.length ? or(inArray(t.ideaProposal.aiRunId, runs), eq(t.ideaProposal.privateTo, personId)) : eq(t.ideaProposal.privateTo, personId);
-    tx.delete(t.ideaProposal).where(and(ideaProposals, eq(t.ideaProposal.state, 'proposed'))).run();
+    tx.delete(t.ideaProposal).where(and(ideaProposals, eq(t.ideaProposal.state, 'proposed'), isNull(t.ideaProposal.importId))).run();
     tx.update(t.bookLink).set({ reason: PRIVATE_REASON }).where(fromThem(t.bookLink.aiRunId, t.bookLink.privateTo)).run();
     if (runs.length) {
       tx.update(t.bookLink).set({ aiRunId: null }).where(inArray(t.bookLink.aiRunId, runs)).run();

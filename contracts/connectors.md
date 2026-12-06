@@ -318,7 +318,9 @@ while the connector is enabled; with none, prices stay as they are and count as 
 
 ## Metadata
 
-Open Library by ISBN or title+author → subjects, description, cover (downloaded once to `/data/covers`). Cached forever,
+Open Library by ISBN or title → subjects, description, cover (downloaded once to `/data/covers`); the title alone
+leaves, and the first author picks among the answers here. An admin can turn it off (Settings, "Book data and what
+leaves"): its hosts then leave the allowlist and imports match locally only (philobiblos#34 slice 6). Cached forever,
 refreshable by hand. Responses are limited (1 MB JSON, 5 MB image, 10 s); covers are decoded and re-encoded by the media
 worker before they are stored, so no original file is ever served. Covers come from `covers.openlibrary.org`, which redirects to
 the Internet Archive (`archive.org`, then a data node `ia<number>.us.archive.org`): the only redirects to another host

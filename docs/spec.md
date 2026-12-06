@@ -74,7 +74,8 @@ Philobiblos plans and buys. It is not an ebook reader or a daily reading log; Ka
   kids' theme; add or skip per book.
 - **First visit**: skippable, reopenable from Settings: pick themes (the starter list, or your own words), then add read
   books (Goodreads CSV, StoryGraph CSV, a generic CSV of title, author and ISBN, pasted ISBNs or titles; read, not
-  owned, unless "I own these" is ticked; unmatched rows go to the Inbox; their ideas are proposals with "accept all"),
+  owned, unless "I own these" is ticked; unmatched rows go to the Inbox; their ideas are proposals with "accept all"
+  per import and per book, from the book data's subjects, counting nowhere until accepted; philobiblos#34 slice 6),
   and optionally free sentences. Adults run it for kids, and write sentences only for kids under 13 (by birth year);
   for a kid of 13 or more they pick themes and add read books only.
 - **Settings**: budget and split; the household's currency and unknown price (no currency is assumed; a bookshop
@@ -186,7 +187,8 @@ Bookshops are connectors, data an admin enables (philobiblos#27, `docs/connector
 with IMAP, signed in with an app password or with XOAUTH2 and the household's own OAuth client, which an admin connects
 in Settings (`docs/mail-providers.md`). Mail (the bookshop's mail forwarded to a Philobiblos-only mailbox, read over
 IMAP; Compose links instead of drafts), price lookup (an enabled connector's search page, read-only, best effort), metadata (Open Library,
-cached; ISBNs and titles only, listed under what leaves, an admin can turn it off), phone share, manual add, imports
+cached; ISBNs and titles only, never an author, listed under what leaves in Settings' "Book data and what leaves", an
+admin can turn it off and then matching is local only), phone share, manual add, imports
 (Goodreads, StoryGraph, generic CSV, pasted), and an order's quote or an invoice typed in or imported as a CSV (any shop,
 or none), the order as a plain list (mail text, printed, CSV) with its books marked owned by a tap. Optional outgoing SMTP, off by default, sends one thing only: a join
 rule's 6-digit code (ADR 0011). A book can be ordered from the bookshop by email, so web availability never blocks a

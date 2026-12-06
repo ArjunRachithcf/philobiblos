@@ -19,7 +19,7 @@ import type { Db } from '../db/open';
 import * as t from '../db/schema';
 import { LETTERS } from '../household/locale';
 import { literal } from '../connectors/text';
-import { norm } from '../seed/import';
+import { sameAuthor, titleKey } from '../books/keys';
 import { isVerified, type VerifiedMail } from './read';
 import type { InvoiceLine, Parsed, QuoteLine, ShopLine } from './parse';
 
@@ -39,15 +39,8 @@ export const keys = (tx: Tx, ids?: string[]): BookKey[] =>
   (ids ? (ids.length ? tx.select().from(t.book).where(inArray(t.book.id, ids)).all() : []) : tx.select().from(t.book).all())
     .map((b) => ({ id: b.id, title: b.title, authors: JSON.parse(b.authorsJson) as string[], isbn13: b.isbn13 }));
 
-function authorIs(stored: string, given: string): boolean {
-  const g = norm(given), s = norm(stored);
-  if (!g) return false;
-  if (s === g) return true;
-  const c = given.split(',');
-  if (c.length === 2 && norm(`${c[1]} ${c[0]}`) === s) return true; // "Paulsen, Lena"
-  const words = stored.trim().split(/\s+/);
-  return words.length > 1 && norm(words[words.length - 1]!) === g; // a surname alone
-}
+/** A stored author is the one given (books/keys.ts sameAuthor: any script). */
+export const authorIs = (stored: string, given: string): boolean => sameAuthor(stored, given);
 
 /** The one book a line names: by EAN, then by normalised title and author; null for none or several. */
 export function matchBook(books: BookKey[], l: { ean: string | null; title: string | null; author?: string | null; notBook?: true; eanUnreadable?: true }): string | null {
@@ -57,10 +50,10 @@ export function matchBook(books: BookKey[], l: { ean: string | null; title: stri
     const hit = books.filter((b) => b.isbn13 === l.ean);
     if (hit.length === 1) return hit[0]!.id;
   }
-  const title = l.title ? norm(l.title) : '';
+  const title = l.title ? titleKey(l.title) : '';
   if (!title) return null;
   // A line with an EAN never names, by its title, a book that has another ISBN (another edition, or another book).
-  const same = books.filter((b) => norm(b.title) === title && !(l.ean && b.isbn13 && b.isbn13 !== l.ean));
+  const same = books.filter((b) => titleKey(b.title) === title && !(l.ean && b.isbn13 && b.isbn13 !== l.ean));
   const hits = l.author ? same.filter((b) => b.authors.some((a) => authorIs(a, l.author!))) : same;
   return hits.length === 1 ? hits[0]!.id : null;
 }

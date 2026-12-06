@@ -161,6 +161,10 @@ export const householdSettings = sqliteTable('household_settings', {
   // max an adult's candidate is left out. Both null: they follow the unknown price (packages/scoring price.ts).
   priceHighC: integer('price_high_c'),
   priceMaxC: integer('price_max_c'),
+  // Open Library (ADR 0011, philobiblos#34 slice 6): 1 lets book data be looked up (ISBNs and titles leave for
+  // openlibrary.org, covers' ids for covers.openlibrary.org); 0 keeps every match local and both hosts off the egress
+  // allowlist. Admins turn it off in Settings ("Book data and what leaves").
+  openLibrary: integer('open_library').notNull().default(1),
 }, (t) => [
   check('household_settings_one', sql`${t.id} = 1`),
   check('household_settings_ai_provider', sql`${t.aiProvider} IN ('claude','ollama','none')`),
@@ -260,6 +264,8 @@ export const bookIdea = sqliteTable('book_idea', {
   reviewedAt: text('reviewed_at'),
   // Written from this person's takeaways (philobiblos#3): only they see its reason and decide it. Kept when the run is purged.
   privateTo: text('private_to').references(() => person.id, { onDelete: 'cascade' }),
+  // Proposed from an import's book data (philobiblos#34 slice 6; private_to is its importer): never counts until confirmed.
+  importId: text('import_id').references((): AnySQLiteColumn => bookImport.id, { onDelete: 'set null' }),
 }, (t) => [
   primaryKey({ columns: [t.bookId, t.ideaId] }),
   check('book_idea_layer', sql`${t.layer} IN ('intro','core','deep','counterpoint')`),
@@ -282,6 +288,8 @@ export const ideaProposal = sqliteTable('idea_proposal', {
   reviewedBy: text('reviewed_by').references(() => person.id, { onDelete: 'set null' }),
   reviewedAt: text('reviewed_at'),
   privateTo: text('private_to').references(() => person.id, { onDelete: 'cascade' }),
+  // Proposed from an import's book data (philobiblos#34 slice 6), as in book_idea.
+  importId: text('import_id').references((): AnySQLiteColumn => bookImport.id, { onDelete: 'set null' }),
 }, (t) => [
   uniqueIndex('idea_proposal_book_name').on(t.bookId, t.name),
   check('idea_proposal_layer', sql`${t.layer} IN ('intro','core','deep','counterpoint')`),
@@ -344,6 +352,58 @@ export const theme = sqliteTable('theme', {
   uniqueIndex('theme_person_key').on(t.personId, t.key, t.hidden),
   check('theme_starter_or_name', sql`(${t.starter} IS NULL) <> (${t.name} IS NULL)`),
   check('theme_hidden', sql`${t.hidden} IN (0, 1)`),
+]);
+
+// Imports (ADR 0011 "The first visit", philobiblos#34 slice 6): a Goodreads, StoryGraph or plain CSV, or pasted ISBNs and
+// titles, of one person's books, made by them (or by an adult for a kid). Its importer's own: nobody else sees it, its
+// unmatched rows or its proposals. Nothing of the file is kept but the rows that wait for a person (unmatched: their
+// title, author, ISBN and status) and the books it named; the file's other columns are never read.
+export const bookImport = sqliteTable('book_import', {
+  id: text('id').primaryKey(),
+  // Whose books (their readings, their library): the importer, or a kid an adult imported for.
+  personId: text('person_id').notNull().references(() => person.id, { onDelete: 'cascade' }),
+  importedBy: text('imported_by').notNull().references(() => person.id, { onDelete: 'cascade' }),
+  format: text('format', { enum: ['goodreads', 'storygraph', 'generic', 'pasted'] }).notNull(),
+  // 1: "I own these" was ticked (a row the file says is not owned stays unowned).
+  owned: integer('owned').notNull().default(0),
+  // resolving: Open Library is still asked about its rows or books (books/imports.ts ImportLookups); done: it is not.
+  state: text('state', { enum: ['resolving', 'done'] }).notNull(),
+  // Philobiblos's own words about it: how many rows, which were skipped and why (row numbers, never their text).
+  summaryJson: text('summary_json').notNull().default('{}'),
+  createdAt: text('created_at').notNull(),
+}, (t) => [
+  check('book_import_format', sql`${t.format} IN ('goodreads','storygraph','generic','pasted')`),
+  check('book_import_state', sql`${t.state} IN ('resolving','done')`),
+  index('book_import_by').on(t.importedBy, t.createdAt),
+]);
+
+// The books an import named (matched, added, or found by Open Library), for its view and its "accept all".
+export const importBook = sqliteTable('import_book', {
+  importId: text('import_id').notNull().references(() => bookImport.id, { onDelete: 'cascade' }),
+  bookId: text('book_id').notNull().references(() => book.id, { onDelete: 'cascade' }),
+  // 1: the import added the book to the household.
+  added: integer('added').notNull().default(0),
+  // 1: its book data was read for proposals (or there is none to read: a kid's import, Open Library off).
+  proposed: integer('proposed').notNull().default(0),
+}, (t) => [primaryKey({ columns: [t.importId, t.bookId] })]);
+
+// An import's row that names no book yet: waiting for Open Library (pending) or for its importer in the Inbox
+// (unmatched; decided there, add or skip, like a mail's line). `idx` is its row in the file.
+export const importRow = sqliteTable('import_row', {
+  importId: text('import_id').notNull().references(() => bookImport.id, { onDelete: 'cascade' }),
+  idx: integer('idx').notNull(),
+  title: text('title'),
+  author: text('author'),
+  isbn13: text('isbn13'),
+  status: text('status', { enum: ['to_read', 'reading', 'read', 'abandoned'] }).notNull(),
+  finishedAt: text('finished_at'),
+  // 1: owned once added (the import's "I own these", and the file did not say otherwise).
+  owned: integer('owned').notNull().default(0),
+  state: text('state', { enum: ['pending', 'unmatched'] }).notNull(),
+}, (t) => [
+  primaryKey({ columns: [t.importId, t.idx] }),
+  check('import_row_status', sql`${t.status} IN ('to_read','reading','read','abandoned')`),
+  check('import_row_state', sql`${t.state} IN ('pending','unmatched')`),
 ]);
 
 export const bookTheme = sqliteTable('book_theme', {

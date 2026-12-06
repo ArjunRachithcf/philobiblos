@@ -200,9 +200,38 @@ paths:
     post:
       tags: [library]
       operationId: addReadBook
-      summary: 'The first visit''s read books (imports come with slice 6): a book by its title (and author or ISBN when known), the household''s book of that name or a new one, marked read with no finished date; one read already is left as it is. Your own, and a kid''s; another adult''s is 404.'
+      summary: 'The first visit''s read books, one by one (imports: POST /people/{personId}/imports): a book by its title (and author or ISBN when known), the household''s book of that name or a new one, marked read with no finished date; one read already is left as it is. Your own, and a kid''s; another adult''s is 404.'
       requestBody: { required: true, content: { application/json: { schema: { type: object, required: [title], additionalProperties: false, properties: { title: { type: string, minLength: 1, maxLength: 300, description: 'at most 300 characters as sent, at least 1 once trimmed; one line, no control, bidi or default-ignorable characters' }, author: { type: [string, 'null'], maxLength: 200, description: 'as the title' }, isbn13: { type: [string, 'null'], pattern: '^97[89]\d{10}$' } } } } } }
       responses: { '401': { $ref: '#/components/responses/Unauthorized' }, '403': { $ref: '#/components/responses/Forbidden' }, '201': { description: Marked read, content: { application/json: { schema: { type: object, required: [book, reading], properties: { book: { $ref: '#/components/schemas/BookRef' }, reading: { $ref: '#/components/schemas/Reading' } } } } } }, '400': { description: Bad request, content: { application/json: { schema: { $ref: '#/components/schemas/Error' } } } }, '404': { description: 'No such person, or another adult', content: { application/json: { schema: { $ref: '#/components/schemas/Error' } } } } }
+  /people/{personId}/imports:
+    parameters: [{ name: personId, in: path, required: true, schema: { type: string } }]
+    post:
+      tags: [library]
+      operationId: importBooks
+      summary: 'The first visit''s import (ADR 0011, philobiblos#34 slice 6): a Goodreads or StoryGraph export, a CSV of title, author and ISBN (and a status, if it has one), or pasted ISBNs or titles, one a line. Rows the export marks read are read (with its finished day), currently-reading and to-read keep their status, and an import never lowers one. Nothing is owned unless `owned` ("I own these"), and then not a row the file says is not. A row that names no book the household has, and says too little to add one, is asked of Open Library (its ISBN or its title alone; only while an admin leaves it on: Settings bookData), in the background; one it cannot tell goes to your Inbox. Ideas from the books'' data are proposals, yours alone, counting nowhere until accepted. The CSV: at most 4,000,000 characters, 5,000 rows, 60 columns and 2,000 characters a cell it reads; the columns it does not read are named back and never kept. Your own, and a kid''s; another adult''s is 404. 10 an hour (429).'
+      requestBody: { required: true, content: { application/json: { schema: { type: object, minProperties: 1, maxProperties: 2, additionalProperties: false, properties: { csv: { type: string, maxLength: 4000000, description: 'the file''s text (UTF-8)' }, pasted: { type: string, maxLength: 200000, description: 'ISBNs or titles, one a line (at most 1,000)' }, owned: { type: boolean, description: 'I own these: every book of it owned, but a row the file says is not' } } } } } }
+      responses: { '401': { $ref: '#/components/responses/Unauthorized' }, '403': { $ref: '#/components/responses/Forbidden' }, '201': { description: 'Imported; `state: resolving` while Open Library is still asked', content: { application/json: { schema: { allOf: [ { $ref: '#/components/schemas/BookImport' }, { type: object, required: [ignoredColumns], properties: { ignoredColumns: { type: array, items: { type: string }, description: 'the file''s columns Philobiblos did not read (never kept)' } } } ] } } } }, '400': { description: 'Bad request: a file it cannot read whole, past a limit, not UTF-8, or not an export it knows', content: { application/json: { schema: { $ref: '#/components/schemas/Error' } } } }, '404': { description: 'No such person, or another adult', content: { application/json: { schema: { $ref: '#/components/schemas/Error' } } } }, '429': { description: 'Ten imports in an hour', content: { application/json: { schema: { $ref: '#/components/schemas/Error' } } } } }
+  /imports:
+    get:
+      tags: [library]
+      operationId: listImports
+      summary: 'Your own imports (for yourself and for kids), newest first, at most 20. Nobody else''s.'
+      responses: { '401': { $ref: '#/components/responses/Unauthorized' }, '403': { $ref: '#/components/responses/Forbidden' }, '200': { description: OK, content: { application/json: { schema: { type: object, required: [imports], properties: { imports: { type: array, items: { $ref: '#/components/schemas/BookImport' } } } } } } } }
+  /imports/{importId}:
+    parameters: [{ name: importId, in: path, required: true, schema: { type: string } }]
+    get:
+      tags: [library]
+      operationId: getImport
+      summary: 'One of your imports, with its books that have ideas to accept (withProposals). Anyone else''s is 404, as an unknown one.'
+      responses: { '401': { $ref: '#/components/responses/Unauthorized' }, '403': { $ref: '#/components/responses/Forbidden' }, '200': { description: OK, content: { application/json: { schema: { $ref: '#/components/schemas/BookImport' } } } }, '404': { description: No such import, content: { application/json: { schema: { $ref: '#/components/schemas/Error' } } } } }
+  /imports/{importId}/accept:
+    parameters: [{ name: importId, in: path, required: true, schema: { type: string } }]
+    post:
+      tags: [library]
+      operationId: acceptImport
+      summary: '"Accept all": every open idea of one of your imports proposed from its books'' data, or of one of its books (`bookId`), confirmed by you (a new name becomes an idea). They count from then on, like any confirmed idea. Anyone else''s import is 404.'
+      requestBody: { required: false, content: { application/json: { schema: { type: object, additionalProperties: false, properties: { bookId: { type: string, maxLength: 40 } } } } } }
+      responses: { '401': { $ref: '#/components/responses/Unauthorized' }, '403': { $ref: '#/components/responses/Forbidden' }, '200': { description: Accepted, content: { application/json: { schema: { type: object, required: [confirmed], properties: { confirmed: { type: integer } } } } } }, '400': { description: Bad request, content: { application/json: { schema: { $ref: '#/components/schemas/Error' } } } }, '404': { description: 'No such import, or no such book in it', content: { application/json: { schema: { $ref: '#/components/schemas/Error' } } } } }
   /people/{personId}/invites:
     parameters: [{ name: personId, in: path, required: true, schema: { type: string } }]
     post:
@@ -373,8 +402,8 @@ paths:
     get:
       tags: [inbox]
       operationId: getInbox
-      summary: 'What waits for a person: their own shares and AI suggestions (each person''s own), and the household''s mail that needs a person: lines that matched no book (notBook lines too), mail that failed closed or waits for the media worker, and mail that was not verified (one item for all of it: a count and the commonest reasons, nothing of any content). Decided and dismissed items drop out. Paged.'
-      parameters: [{ name: filter, in: query, schema: { enum: [all, ai, shared, mail] } }, { name: cursor, in: query, schema: { type: string, maxLength: 600 }, description: 'nextCursor of the page before' }, { name: limit, in: query, schema: { type: integer, minimum: 1, maximum: 100, default: 50 } }]
+      summary: 'What waits for a person: their own shares, AI suggestions and imports'' unmatched rows (each person''s own), and the household''s mail that needs a person: lines that matched no book (notBook lines too), mail that failed closed or waits for the media worker, and mail that was not verified (one item for all of it: a count and the commonest reasons, nothing of any content). Decided and dismissed items drop out. Paged.'
+      parameters: [{ name: filter, in: query, schema: { enum: [all, ai, shared, mail, imports] } }, { name: cursor, in: query, schema: { type: string, maxLength: 600 }, description: 'nextCursor of the page before' }, { name: limit, in: query, schema: { type: integer, minimum: 1, maximum: 100, default: 50 } }]
       responses: { '400': { description: 'Unknown filter, a cursor that is not one, or a limit out of range', content: { application/json: { schema: { $ref: '#/components/schemas/Error' } } } }, '401': { $ref: '#/components/responses/Unauthorized' }, '403': { $ref: '#/components/responses/Forbidden' }, '200': { description: 'A page, newest first; unverified mail is one item (m_unverified) on the first page', content: { application/json: { schema: { type: object, required: [items, nextCursor], properties: { items: { type: array, items: { $ref: '#/components/schemas/InboxItem' } }, nextCursor: { type: [string, 'null'] } } } } } } }
   /inbox/{itemId}/books/{index}:
     parameters: [{ name: itemId, in: path, required: true, schema: {type: string} }, { name: index, in: path, required: true, schema: {type: integer} }]
@@ -620,14 +649,35 @@ components:
         language: { type: string, description: 'the language the names are in (the household''s, or en)' }
         themes: { type: array, items: { $ref: '#/components/schemas/Theme' } }
         starter: { type: array, description: 'an adult''s list (about 30), or the kids'' themes of the kid''s age band (spec §7; all 14 without a birth year)', items: { type: object, required: [key, name, picked], properties: { key: {type: string}, name: {type: string}, picked: {type: boolean} } } }
+    BookImport:
+      type: object
+      description: 'An import (ADR 0011, philobiblos#34 slice 6): its importer''s alone. Counts are of rows and books; nothing of the file is kept but the rows that wait.'
+      required: [id, format, owned, state, createdAt, rows, books, added, pending, unmatched, skipped, skippedCount, proposals, lookups]
+      properties:
+        id: {type: string}
+        person: { $ref: '#/components/schemas/Person' }
+        format: { enum: [goodreads, storygraph, generic, pasted] }
+        owned: { type: boolean, description: '"I own these" was ticked' }
+        state: { enum: [resolving, done], description: 'resolving: Open Library is still asked about its rows or books' }
+        createdAt: {type: string}
+        rows: { type: integer, description: 'rows read (skipped ones counted)' }
+        books: { type: integer, description: 'books it named: the household''s, added, or found by Open Library' }
+        added: { type: integer, description: 'of those, books it added to the household' }
+        pending: { type: integer, description: 'rows Open Library is still asked about' }
+        unmatched: { type: integer, description: 'rows that name no book Philobiblos can tell: in your Inbox, to add as written or skip' }
+        skipped: { type: array, maxItems: 50, items: { type: object, required: [row, reason], properties: { row: {type: integer}, reason: { type: string, description: 'Philobiblos''s words, never the row''s text' } } } }
+        skippedCount: {type: integer}
+        proposals: { type: integer, description: 'ideas proposed from its books'' data still open: yours to accept; none counts until then' }
+        lookups: { type: boolean, description: 'Open Library was on when it was imported (off: matching was local only)' }
+        withProposals: { type: array, maxItems: 200, description: 'GET /imports/{importId} only: its books with ideas to accept', items: { type: object, required: [book, ideas], properties: { book: { $ref: '#/components/schemas/BookRef' }, ideas: { type: array, items: { type: object, required: [idea, new], properties: { idea: {type: string}, new: { type: boolean, description: 'a name the household has no idea of yet (it becomes one when accepted)' } } } } } } }
     IdeaRef: { type: object, required: [id, name], properties: { id: {type: string}, name: {type: string} } }
     Proposals:
       type: object
       required: [links, ideas, newIdeas]
       properties:
         links: { type: array, items: { type: object, required: [from, to, reason, confidence, fromAi, onlyYou], properties: { from: { $ref: '#/components/schemas/BookRef' }, to: { $ref: '#/components/schemas/BookRef' }, reason: {type: string}, confidence: {type: number}, fromAi: {type: boolean}, onlyYou: { type: boolean, description: 'written from your own takeaways: nobody else sees it' } } } }
-        ideas: { type: array, items: { type: object, required: [book, idea, layer, confidence, fromAi, onlyYou], properties: { book: { $ref: '#/components/schemas/BookRef' }, idea: { type: object, required: [id, name], properties: { id: {type: string}, name: {type: string} } }, layer: { $ref: '#/components/schemas/Layer' }, confidence: {type: number}, fromAi: {type: boolean}, onlyYou: { type: boolean, description: 'written from your own takeaways: nobody else sees it' } } } }
-        newIdeas: { type: array, description: 'new ideas the AI proposed for a book: a name only, no idea exists until a person confirms one (PUT /idea-proposals/{id})', items: { type: object, required: [id, book, name, layer, confidence, fromAi, onlyYou], properties: { id: {type: string}, book: { $ref: '#/components/schemas/BookRef' }, name: {type: string}, layer: { $ref: '#/components/schemas/Layer' }, confidence: {type: number}, fromAi: {type: boolean}, onlyYou: { type: boolean, description: 'written from your own takeaways: nobody else sees it' } } } }
+        ideas: { type: array, items: { type: object, required: [book, idea, layer, confidence, fromAi, onlyYou], properties: { book: { $ref: '#/components/schemas/BookRef' }, idea: { type: object, required: [id, name], properties: { id: {type: string}, name: {type: string} } }, layer: { $ref: '#/components/schemas/Layer' }, confidence: {type: number}, fromAi: {type: boolean}, onlyYou: { type: boolean, description: 'written from your own takeaways, or from your own import: nobody else sees it' }, fromImport: { type: boolean, description: 'proposed from the book data of an import of yours (subjects), not by the AI' } } } }
+        newIdeas: { type: array, description: 'new ideas the AI (or an import of yours, from its books'' data) proposed for a book: a name only, no idea exists until a person confirms one (PUT /idea-proposals/{id})', items: { type: object, required: [id, book, name, layer, confidence, fromAi, onlyYou], properties: { id: {type: string}, book: { $ref: '#/components/schemas/BookRef' }, name: {type: string}, layer: { $ref: '#/components/schemas/Layer' }, confidence: {type: number}, fromAi: {type: boolean}, onlyYou: { type: boolean, description: 'written from your own takeaways, or from your own import: nobody else sees it' }, fromImport: { type: boolean, description: 'proposed from the book data of an import of yours (subjects), not by the AI' } } } }
     Brain:
       type: object
       required: [ideas, edges]
@@ -650,7 +700,8 @@ components:
       required: [id, kind, title, createdAt, found]
       properties:
         id: {type: string}
-        kind: { enum: [share, ai_suggestion, unmatched_invoice_line, unmatched_quote_line, unmatched_shop_line, mail_failed, mail_waiting, mail_unverified, maybe_typed_invoice, people_waiting] }
+        kind: { enum: [share, ai_suggestion, unmatched_invoice_line, unmatched_quote_line, unmatched_shop_line, mail_failed, mail_waiting, mail_unverified, maybe_typed_invoice, people_waiting, import_unmatched] }
+        import: { type: object, description: 'kind import_unmatched: your import its rows are from (its found are the rows: add one as written, with its status, to whom the import was for; or skip it)', required: [id, format], properties: { id: {type: string}, format: { enum: [goodreads, storygraph, generic, pasted] }, person: { $ref: '#/components/schemas/Person' } } }
         by: { $ref: '#/components/schemas/Person' }
         title: { type: string, description: 'Philobiblos''s own words, or a share''s title, or a verified mail''s subject (safeField); plain text, never HTML' }
         createdAt: {type: string}
@@ -847,6 +898,13 @@ components:
             futureRun: { type: string, readOnly: true, description: 'YYYY-MM: a run was recorded for a month later than now''s, so the clock was ahead when it ran (or is behind now). It does not stop the month it is now; the month it names runs again when it comes.' }
         order: { type: object, description: 'Where orders go (admins set it): both sealed at rest with a key outside the database (docs/security.md)', properties: { bookshopEmail: { type: [string, 'null'] }, deliveryAddress: { type: [string, 'null'], maxLength: 300, writeOnly: true, description: 'never sent back; only in a Compose text' }, hasDelivery: { type: boolean, readOnly: true }, canSeal: { type: boolean, readOnly: true, description: 'false under HomersLab without PHILOBIBLOS_SEALING_KEY' }, needsReentry: { type: boolean, readOnly: true, description: 'the key is usable but the rows were sealed under another (rotated): an admin enters both addresses again' }, keyProblem: { enum: [missing, unreadable], readOnly: true, description: 'the server''s key configuration is wrong (canSeal false): the addresses are kept; fix PHILOBIBLOS_SEALING_KEY' } } }
         mail: { $ref: '#/components/schemas/MailSettings' }
+        bookData:
+          type: object
+          description: 'Book data and what leaves (ADR 0011, spec §4): Open Library, on unless an admin turns it off; off, its hosts leave the egress allowlist and imports match against the household''s books only. Admins change it.'
+          properties:
+            openLibrary: { type: boolean }
+            egress: { type: boolean, readOnly: true, description: 'false: PHILOBIBLOS_EGRESS=off, nothing leaves the server whatever the switch says' }
+            leaves: { type: array, readOnly: true, items: {type: string}, description: 'what leaves for book data now (empty when off): each host and the fields it gets' }
     MailSettings:
       type: object
       readOnly: true

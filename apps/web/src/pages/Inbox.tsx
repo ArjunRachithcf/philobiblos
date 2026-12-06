@@ -1,4 +1,5 @@
-// The Inbox (spec §4): your shares, the AI's suggestions for you, and the household's bookshop mail that needs a person. For each book: add or skip;
+// The Inbox (spec §4): your shares, the AI's suggestions for you, your imports' rows that named no book (philobiblos#34
+// slice 6), and the household's bookshop mail that needs a person. For each book: add or skip;
 // each item can be dismissed. Everything here is data from the server, rendered as text (never as markup): titles,
 // captions and links come from phones and mail Philobiblos did not write, and a link is shown, never made clickable.
 import { useCallback, useEffect, useRef, useState } from 'react';
@@ -8,11 +9,11 @@ import { useMoney } from '../money';
 
 type Found = InboxItem['found'][number];
 interface Page { items: InboxItem[]; nextCursor: string | null }
-const FILTERS: [string, string][] = [['all', 'All'], ['shared', 'Shared'], ['mail', 'Mail'], ['ai', 'AI']];
+const FILTERS: [string, string][] = [['all', 'All'], ['shared', 'Shared'], ['mail', 'Mail'], ['ai', 'AI'], ['imports', 'Imports']];
 const KIND: Record<InboxItem['kind'], string> = {
   share: 'Shared', ai_suggestion: 'AI suggestion', unmatched_invoice_line: 'Invoice', unmatched_quote_line: 'Quote',
   unmatched_shop_line: 'Shop order', mail_failed: 'Could not read', mail_waiting: 'Waiting', mail_unverified: 'Not verified',
-  maybe_typed_invoice: 'Invoice typed?', people_waiting: 'Joining',
+  maybe_typed_invoice: 'Invoice typed?', people_waiting: 'Joining', import_unmatched: 'Import',
 };
 const SHARE_STATUS: Record<string, string> = { received: 'Waiting for the media worker', reading: 'Reading the images and videos', done: 'Received', failed: 'Failed' };
 const day = (iso?: string | null) => { const d = iso ? new Date(iso) : null; return d && !Number.isNaN(d.getTime()) ? d.toLocaleDateString('en-GB', { day: 'numeric', month: 'short', year: 'numeric' }) : null; };
@@ -117,6 +118,7 @@ function Item({ it, kids, busy, onDecide, onDismiss, go }: {
         {it.kind === 'people_waiting' && <p className="footnote">Approve or decline them in <a href="/household" onClick={(e) => { e.preventDefault(); go('/household'); }}>Household</a>. A name alone is no reason to let someone in.</p>}
         {it.share?.aiNote && <Notice kind="info">{it.share.aiNote}</Notice>}
         {it.kind === 'ai_suggestion' && <p className="footnote">The AI suggests these from your reading map. Nothing is added until you add it.</p>}
+        {it.kind === 'import_unmatched' && <p className="footnote">These rows named no book Philobiblos could tell. Add one as it was written, with its status from the file, or skip it. A row with only an ISBN can only be skipped: add that book by its title.</p>}
         {it.kind === 'share' && it.share?.status === 'done' && !it.found.length && !it.share.aiNote && <p className="footnote">The AI reads shares for books once it is set up; until then, add the books by hand in the Backlog.</p>}
         {it.found.length > 0 && (
           <ul className="group" role="list">
@@ -179,6 +181,8 @@ function Book({ it, f, kids, busy, onDecide }: {
   const money = useMoney().format;
   const name = f.title ?? 'A line without a title';
   const invoice = it.kind === 'unmatched_invoice_line';
+  // An import's row goes to the library of whom the import was for, never to a backlog.
+  const imported = it.kind === 'import_unmatched';
   // A toy (no ISBN), or a row whose EAN could not be read (a position number as much as a book): skip only.
   const addable = !f.notBook && !f.eanUnreadable && Boolean(f.title);
   const facts = [f.author, f.ean ? `EAN ${f.ean}` : null, f.qty && f.qty > 1 ? `${f.qty} copies` : null, f.priceC == null ? null : money(f.priceC, 'always')].filter(Boolean).join(' · ');
@@ -198,10 +202,10 @@ function Book({ it, f, kids, busy, onDecide }: {
       </span>
       <span className="row-trail pr-trail">
         {addable && (
-          <button type="button" className="btn btn-sm btn-primary" data-first disabled={busy} aria-label={`${invoice ? 'Add to the library' : 'Add to my backlog'}: ${name}`}
-            onClick={() => onDecide(it, f, 'add')}>{invoice ? 'Add to the library' : 'Add'}</button>
+          <button type="button" className="btn btn-sm btn-primary" data-first disabled={busy} aria-label={`${invoice || imported ? 'Add to the library' : 'Add to my backlog'}: ${name}`}
+            onClick={() => onDecide(it, f, 'add')}>{invoice || imported ? 'Add to the library' : 'Add'}</button>
         )}
-        {addable && !invoice && it.kind !== 'ai_suggestion' && kids.length > 0 && (
+        {addable && !invoice && !imported && it.kind !== 'ai_suggestion' && kids.length > 0 && (
           <MenuButton label="For a kid" name={`Add ${name} for a kid`} items={kids.map((k) => ({ value: k.handle!, text: `Add for ${k.name}` }))}
             onPick={(h) => { const k = kids.find((x) => x.handle === h); if (k && !busy) onDecide(it, f, 'add', { handle: h, name: k.name }); }} />
         )}

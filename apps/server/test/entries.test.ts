@@ -146,6 +146,20 @@ describe('an invoice typed in: copies, as a verified invoice would make them', (
     expect(db.select().from(t.copy).where(eq(t.copy.bookId, 'b_tide2')).all()).toHaveLength(1);
   });
 
+  it('titles in another script name their own book, never every such book (philobiblos#86 review 2)', () => {
+    const db = world();
+    db.insert(t.book).values([
+      { id: 'b_war', title: 'Война и мир', authorsJson: '["Лев Толстой"]', audience: 'adult', normKey: 'x', createdAt: NOW.toISOString() },
+      { id: 'b_anna', title: 'Анна Каренина', authorsJson: '["Лев Толстой"]', audience: 'adult', normKey: 'x', createdAt: NOW.toISOString() },
+    ]).run();
+    record(db, { kind: 'invoice', lines: [{ title: 'ВОЙНА И МИР', qty: 1, price: 1000 }] });
+    expect(db.select().from(t.copy).where(eq(t.copy.bookId, 'b_war')).all()).toHaveLength(1);
+    expect(db.select().from(t.copy).where(eq(t.copy.bookId, 'b_anna')).all()).toHaveLength(0);
+    // A new title in that script, beside them: a new book, not "several books" (no letter of theirs is Latin).
+    record(db, { kind: 'invoice', lines: [{ title: 'Идиот', qty: 1, price: 1000 }] });
+    expect(db.select().from(t.book).where(eq(t.book.title, 'Идиот')).all()).toHaveLength(1);
+  });
+
   it('two lines of the same new book are one book with two copies', () => {
     const db = world();
     record(db, { kind: 'invoice', lines: [{ title: 'Paper Boats', qty: 1, price: 900 }, { title: 'Paper boats', qty: 1, price: 900 }] });

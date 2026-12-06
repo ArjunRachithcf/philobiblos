@@ -1,10 +1,12 @@
-// The first visit (ADR 0011, philobiblos#34 slice 5): themes first (the starter list, or typed), then books already
-// read, by title (imports come with slice 6). Skippable at every step, and reopened from Settings. Adults run it for a
+// The first visit (ADR 0011, philobiblos#34 slices 5 and 6): themes first (the starter list, or typed), then books
+// already read: imported (ImportBooks.tsx: an export, a CSV or pasted lines) or one by one, by title. Skippable at every
+// step, and reopened from Settings. Adults run it for a
 // kid too (`forId`): the kids' themes of their age band. A person's themes are theirs alone (a kid's, the household's
 // adults'): the server never shows them to anyone else.
 import { useCallback, useEffect, useId, useState } from 'react';
 import { api, message, type BookRef, type FirstVisit as FV, type Me } from '../api';
 import { Icon, Notice, PageHead } from '../ui';
+import { ImportBooks } from './ImportBooks';
 
 export function FirstVisit({ me, forId, go, reload }: { me: Me; forId: string | null; go: (to: string) => void; reload: () => Promise<void> }) {
   const id = useId();
@@ -63,7 +65,7 @@ export function FirstVisit({ me, forId, go, reload }: { me: Me; forId: string | 
   return (
     <>
       <PageHead title={own ? `Welcome, ${me.person!.name}` : `Themes and books for ${name}`}
-        sub={own ? 'Two short steps: themes you would like to read about, then books you have read. Only you see your themes. Skip it if you like; Settings brings it back.'
+        sub={own ? 'Two short steps: themes you would like to read about, then books you have read (an export from Goodreads or StoryGraph does it at once). Only you see your themes. Skip it if you like; Settings brings it back.'
           : `${name} never signs in: the household’s adults pick their themes and the books they have read, and every adult sees them.`}
         actions={<button type="button" className="btn" onClick={close}>{own ? 'Skip for now' : 'Close'}</button>} />
       <p className="sr-only" role="status">{said}</p>
@@ -109,10 +111,11 @@ export function FirstVisit({ me, forId, go, reload }: { me: Me; forId: string | 
         </div>
       ) : (
         <div className="stack">
+          <ImportBooks who={who} kid={kid} name={name} go={go} />
           <section className="card stack" aria-labelledby={`${id}-b`}>
             <div>
-              <h2 className="card-title" id={`${id}-b`}>Books {kid ? `${name} has` : 'you have'} read</h2>
-              <p className="footnote">By title, one at a time; the author helps tell two books apart. They go into the library as read.</p>
+              <h2 className="card-title" id={`${id}-b`}>Or one at a time</h2>
+              <p className="footnote">Books {kid ? `${name} has` : 'you have'} read, by title; the author helps tell two books apart. They go into the library as read.</p>
             </div>
             <form className="stack" onSubmit={addBook} noValidate>
               <div className="fields fields-2">

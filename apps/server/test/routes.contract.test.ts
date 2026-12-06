@@ -48,12 +48,15 @@ beforeAll(async () => {
   db0.insert(t.joinLink).values({ id: 'jl_contract', tokenHash: 'contract', createdBy: 'p_alex', createdAt: new Date().toISOString(), expiresAt: new Date(Date.now() + 86_400_000).toISOString() }).run();
   // A theme of Alex's (ADR 0011, slice 5), for DELETE /people/{personId}/themes/{themeId}.
   db0.insert(t.theme).values({ id: 'th_contract', personId: 'p_alex', key: 't:sea shanties', name: 'Sea shanties', pickedBy: 'p_alex', pickedAt: new Date().toISOString() }).run();
+  // An import of Alex's (philobiblos#34 slice 6), for GET /imports/{importId} and its accept.
+  db0.insert(t.bookImport).values({ id: 'imp_contract', personId: 'p_alex', importedBy: 'p_alex', format: 'pasted', state: 'done', createdAt: new Date().toISOString() }).run();
   admin = sessionCookie(db0, 'p_alex');
   adult = sessionCookie(db0, 'p_sam');
   kid = sessionCookie(db0, 'p_kid1');
   // A device of Alex's for DELETE /push/subscriptions/{id}; the pushes go nowhere (a stand-in push client).
   db0.insert(t.pushSubscription).values({ id: 'ps_alex', personId: 'p_alex', endpoint: 'https://fcm.googleapis.com/fcm/send/contract', p256dh: RFC8291_UA_KEY, auth: 'BTBZMqHH6r4Tts7J_aSIgg', createdAt: new Date().toISOString() }).run();
-  built = await buildApp(standalone(), db0, { webauthn: fakeWebAuthn(), push: nowherePush, mailOAuth: { egress: tokenEndpoint } });
+  // Imports ask Open Library nothing here (a client that reaches no one; test/imports.test.ts has a stand-in).
+  built = await buildApp(standalone(), db0, { webauthn: fakeWebAuthn(), push: nowherePush, mailOAuth: { egress: tokenEndpoint }, imports: { egress: nowherePush } });
   await built.app.ready();
 });
 afterAll(() => built.app.close());

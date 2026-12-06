@@ -1,8 +1,10 @@
 // Open Library: subjects, a description and a cover id for a book (contracts/connectors.md "Metadata"). By ISBN when
-// the book has one, else by title and first author. The answers are untrusted JSON: only the fields below are read,
-// each checked for its type and cut to a length; nothing in them is followed except the work key, on the same host.
+// the book has one, else by its title. ISBNs and titles are all that leave (Settings, "Book data and what leaves"): a
+// search never sends an author, which is compared here, with what comes back. The answers are untrusted JSON: only the
+// fields below are read, each checked for its type and cut to a length; nothing in them is followed except the work
+// key, on the same host.
 import type { Egress } from '../net/egress';
-import { norm } from '../seed/import';
+import { textKey, titleKey } from './keys';
 
 const BASE = 'https://openlibrary.org';
 export interface Meta { externalId: string; description: string | null; subjects: string[]; coverId: string | null }
@@ -43,15 +45,15 @@ const coverOf = (v: unknown): string | null => {
 /** The search result whose title matches (normalised) and whose authors include the first author, if any. */
 export function pickSearchDoc(docs: unknown, title: string, author: string | undefined): Record<string, unknown> | null {
   if (!Array.isArray(docs)) return null;
-  const want = norm(title);
-  const surname = author ? norm(author.split(/\s+/).at(-1) ?? '') : '';
+  const want = titleKey(title);
+  const surname = author ? textKey(author.split(/\s+/).at(-1) ?? '') : '';
   for (const d of docs.slice(0, 10)) {
     if (!d || typeof d !== 'object') continue;
     const r = d as Record<string, unknown>;
     const t = str(r.title, 300);
-    if (!t || norm(t) !== want || typeof r.key !== 'string' || !WORK_KEY.test(r.key)) continue;
+    if (!t || titleKey(t) !== want || typeof r.key !== 'string' || !WORK_KEY.test(r.key)) continue;
     const authors = Array.isArray(r.author_name) ? r.author_name.filter((a): a is string => typeof a === 'string') : [];
-    if (surname && !authors.some((a) => norm(a).endsWith(surname))) continue;
+    if (surname && !authors.some((a) => textKey(a).endsWith(surname))) continue;
     return r;
   }
   return null;
@@ -75,8 +77,8 @@ export async function lookup(egress: Egress, b: { title: string; authors: string
     }
   }
   if (!workKey) {
+    // The title alone leaves; the first author picks among the answers (pickSearchDoc).
     const q = new URLSearchParams({ title: b.title.slice(0, 200), limit: '10', fields: 'key,title,author_name,cover_i,subject' });
-    if (b.authors[0]) q.set('author', b.authors[0].slice(0, 100));
     const doc = pickSearchDoc(obj((await egress.get(`${BASE}/search.json?${q}`, 'json')).body).docs, b.title, b.authors[0]);
     if (!doc) return null;
     workKey = doc.key as string;
@@ -86,4 +88,38 @@ export async function lookup(egress: Egress, b: { title: string; authors: string
   const work = parseWork(obj((await egress.get(`${BASE}${workKey}.json`, 'json')).body));
   coverId ??= work.coverId;
   return { externalId: workKey, description: work.description, subjects: work.subjects.length ? work.subjects : subjects, coverId };
+}
+
+/** What Open Library says a row of an import is: its title and authors as Open Library has them, and its subjects. */
+export interface Identified { workKey: string; title: string; authors: string[]; subjects: string[] }
+
+/**
+ * The one book an import's row names (books/imports.ts), asked by its ISBN or by its title alone (one request either
+ * way): the search's answers whose title matches (normalised; by ISBN, any) and, when the row has an author, whose
+ * authors include them. One work: that one. None: null. Several by different first authors: 'ambiguous', never a guess.
+ */
+export async function identify(egress: Egress, by: { isbn13: string } | { title: string; author: string | null }): Promise<Identified | null | 'ambiguous'> {
+  const q = new URLSearchParams({ limit: '10', fields: 'key,title,author_name,subject' });
+  if ('isbn13' in by) {
+    if (!ISBN13.test(by.isbn13)) return null;
+    q.set('isbn', by.isbn13);
+  } else q.set('title', by.title.slice(0, 200));
+  const docs = obj((await egress.get(`${BASE}/search.json?${q}`, 'json')).body).docs;
+  if (!Array.isArray(docs)) return null;
+  const want = 'title' in by ? titleKey(by.title) : null;
+  const surname = 'title' in by && by.author ? textKey(by.author.split(/\s+/).at(-1) ?? '') : '';
+  const hits: Identified[] = [];
+  for (const d of docs.slice(0, 10)) {
+    if (!d || typeof d !== 'object') continue;
+    const r = d as Record<string, unknown>;
+    const title = str(r.title, 300);
+    if (!title || typeof r.key !== 'string' || !WORK_KEY.test(r.key) || (want !== null && titleKey(title) !== want)) continue;
+    const authors = (Array.isArray(r.author_name) ? r.author_name : []).flatMap((a) => { const s = str(a, 200); return s ? [s] : []; }).slice(0, 5);
+    if (surname && !authors.some((a) => textKey(a).endsWith(surname))) continue;
+    if (!hits.some((h) => h.workKey === r.key)) hits.push({ workKey: r.key, title, authors, subjects: subjectsOf(r.subject) });
+  }
+  if (!hits.length) return null;
+  // The same title by the same first author is one book (editions, a work listed twice); anything else is not known.
+  const first = textKey(hits[0]!.authors[0] ?? '');
+  return hits.every((h) => textKey(h.authors[0] ?? '') === first) ? hits[0]! : 'ambiguous';
 }

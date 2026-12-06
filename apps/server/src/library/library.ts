@@ -173,6 +173,21 @@ export function setReading(db: Db, viewerId: string, personId: string, bookId: s
   return { status: row.status, feedback: row.feedback, takeaway: row.takeaway, finishedAt: row.finishedAt };
 }
 
+/** to-read < reading < abandoned < read: an import moves a reading up this order only, never down. */
+const IMPORT_RANK: Record<Status, number> = { to_read: 0, reading: 1, abandoned: 2, read: 3 };
+
+/**
+ * An import's reading (books/imports.ts, philobiblos#34 slice 6): the status the export gives, unless the person has
+ * one as far along already (then it is left as it is, its date too). A read one gets the export's finished day, or
+ * none. Feedback and takeaway are never touched. The caller has checked who may (an import's own person or a kid's).
+ */
+export function importReading(db: Db, personId: string, bookId: string, status: Status, finishedAt: string | null, iso: string): void {
+  const before = db.select({ status: t.reading.status }).from(t.reading).where(and(eq(t.reading.personId, personId), eq(t.reading.bookId, bookId))).get();
+  if (before && IMPORT_RANK[before.status] >= IMPORT_RANK[status]) return;
+  const set = { status, finishedAt: status === 'read' ? finishedAt : null, updatedAt: iso };
+  db.insert(t.reading).values({ personId, bookId, ...set }).onConflictDoUpdate({ target: [t.reading.personId, t.reading.bookId], set }).run();
+}
+
 const ISBN13 = /^97[89]\d{10}$/;
 const line = (v: unknown, name: string, max: number, required: boolean): string | null => {
   if (v === undefined || v === null || (v === '' && !required)) {
