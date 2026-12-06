@@ -194,6 +194,17 @@ describe('the rule lets in a verified address at its domain, as an adult', () =>
     expect(everyCell(db)).not.toMatch(/jo@(elsewhere|family)\.example/);
   });
 
+  it('someone who waits with an address the rule did not cover is let in once an admin sets the rule to its domain', async () => {
+    const { app: a, db } = await app();
+    rule(db, 'other.example');
+    await a.inject({ url: '/api/me', remoteAddress: PROXY, headers: hl('hl-jo', 'Jo', 'adult', 'jo@family.example') });
+    const p = byExternal(db, 'hl-jo')!;
+    expect(kept(db, p.id)?.verifiedAddress).toBe('jo@family.example');
+    rule(db, DOMAIN);
+    expect((await a.inject({ url: '/api/me', remoteAddress: PROXY, headers: hl('hl-jo', 'Jo', 'adult', 'jo@family.example') })).statusCode).toBe(200);
+    expect(byExternal(db, 'hl-jo')).toMatchObject({ state: 'active', admittedDomain: DOMAIN });
+  });
+
   it('a full waiting list does not hold a match back (it takes no place)', async () => {
     const { app: a, db } = await app();
     rule(db, DOMAIN);
@@ -212,6 +223,19 @@ describe('the rule lets in a verified address at its domain, as an adult', () =>
     await a.inject({ url: '/api/me', remoteAddress: PROXY, headers: hl('hl-jo', 'Jo', 'adult', 'jo@family.example') });
     await new Promise((r) => setTimeout(r, 50));
     expect(sent.map((s) => s.split(' ')[0])).toEqual(['join']);
+  });
+
+  it('/auth/session tells the admins too, by the same push', async () => {
+    const sent: string[] = [];
+    const push: Egress = { ...nowherePush, push: async (url, _b, o) => { sent.push(String(o?.headers?.topic)); return { status: 201, type: '', body: Buffer.alloc(0), url }; } };
+    const db = household();
+    db.insert(t.pushSubscription).values({ id: 'ps-alex', personId: 'p_alex', endpoint: 'https://fcm.googleapis.com/fcm/send/ps-alex', p256dh: RFC8291_UA_KEY, auth: 'BTBZMqHH6r4Tts7J_aSIgg', createdAt: new Date().toISOString() }).run();
+    const { app: a } = await app(asked(), db, push);
+    rule(db, DOMAIN);
+    await a.inject({ url: '/api/me', remoteAddress: PROXY, headers: HL_ALEX });
+    await a.inject({ url: '/api/auth/session', remoteAddress: PROXY, headers: hl('hl-jo', 'Jo', 'adult', 'jo@family.example') });
+    await new Promise((r) => setTimeout(r, 50));
+    expect(sent).toEqual(['join']);
   });
 
   it('/auth/session lets them in the same way (the first page the app asks)', async () => {
@@ -338,7 +362,7 @@ describe('the address is kept as in slice 4a', () => {
 });
 
 describe('People → Mail domain (the routes)', () => {
-  const as = (h: Record<string, string>) => ({ ...h, origin: ORIGIN });
+  const as = (h: Record<string, string | string[] | undefined>) => ({ ...h, origin: ORIGIN });
 
   it('not offered standalone, nor until the manifest asks the edge for the address: 404', async () => {
     const s = await app(standalone());
