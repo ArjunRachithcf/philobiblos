@@ -124,7 +124,8 @@ function WaitingList({ mode, changes, onDecided }: { mode: NonNullable<Me['mode'
                   p.arrivedAt ? new Date(p.arrivedAt).toLocaleString(undefined, { day: 'numeric', month: 'long', hour: '2-digit', minute: '2-digit' }) : null,
                   p.fromHomeNetwork == null ? null : p.fromHomeNetwork ? 'from the home network' : 'from outside the home network',
                   p.matchesRules == null ? null : p.matchesRules ? 'matches the link’s rules' : 'does not match the link’s rules',
-                  p.verifiedAddress ? `verified ${p.verifiedAddress}` : null].filter(Boolean).join(' · ')}
+                  p.verifiedAddress ? `verified ${p.verifiedAddress}` : null,
+                  p.declinedBefore ? 'declined before: the mail rule does not let them in' : null].filter(Boolean).join(' · ')}
               </span>
             </span>
             <span className="row-trail">

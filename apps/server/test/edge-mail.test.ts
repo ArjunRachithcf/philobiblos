@@ -14,6 +14,7 @@ import { WAITING_ANSWER } from '../src/auth/hook';
 import { EDGE_ASKS, EDGE_IDENTITY, loadConfig } from '../src/config';
 import type { Db } from '../src/db/open';
 import * as t from '../src/db/schema';
+import { declinedKey, declinedKeyOf, wasDeclined } from '../src/household/declined';
 import { EdgeMailError, arriveFromEdge, edgeMailDomain, setEdgeMailDomain } from '../src/household/edge-mail';
 import { RULE_ROLE } from '../src/household/join-links';
 import { WAITING, approve, decline, lapseWaiting } from '../src/household/waiting';
@@ -205,6 +206,16 @@ describe('the rule lets in a verified address at its domain, as an adult', () =>
     expect(byExternal(db, 'hl-jo')).toMatchObject({ state: 'active', admittedDomain: DOMAIN });
   });
 
+  it('a waiting person Homeward makes a kid stays refused, even with an address at the domain; their request goes', async () => {
+    const { app: a, db } = await app();
+    rule(db, DOMAIN);
+    await a.inject({ url: '/api/me', remoteAddress: PROXY, headers: hl('hl-jo', 'Jo', 'adult', 'jo@elsewhere.example') });
+    expect(byExternal(db, 'hl-jo')!.state).toBe('waiting');
+    expect((await a.inject({ url: '/api/me', remoteAddress: PROXY, headers: hl('hl-jo', 'Jo', 'kid', 'jo@family.example') })).statusCode).toBe(403);
+    expect(byExternal(db, 'hl-jo')).toBeUndefined();
+    expect(everyCell(db)).not.toMatch(/jo@(elsewhere|family)\.example/);
+  });
+
   it('a full waiting list does not hold a match back (it takes no place)', async () => {
     const { app: a, db } = await app();
     rule(db, DOMAIN);
@@ -310,6 +321,98 @@ describe('without the edge\'s verified address the rule never matches: the perso
     const { app: a, db } = await app();
     const res = await a.inject({ url: '/api/me', remoteAddress: PROXY, headers: hl('hl-jo', 'Jo', 'adult', 'jo@family.example') });
     expect(res.statusCode).toBe(403);
+    expect(everyCell(db)).not.toContain('jo@family.example');
+  });
+});
+
+describe('a decline holds against the rule, until an admin approves them', () => {
+  /** The admin's decline and approval, as the routes make them (the routes need the edge's fresh sign-in, homeward#253). */
+  const cfg = asked();
+  const key = () => declinedKeyOf(cfg)!;
+  const me = (a: BuiltApp['app'], email?: string) => a.inject({ url: '/api/me', remoteAddress: PROXY, headers: hl('hl-jo', 'Jo', 'adult', email) });
+
+  it('declined, then the rule is set: their next request with a matching address waits, and admins see "declined before"', async () => {
+    const { app: a, db } = await app(cfg);
+    expect((await me(a, 'jo@family.example')).statusCode).toBe(403);
+    decline(db, byExternal(db, 'hl-jo')!.id, key());
+    expect(byExternal(db, 'hl-jo')).toBeUndefined();
+    rule(db, DOMAIN);
+    const res = await me(a, 'jo@family.example');
+    expect(res.statusCode).toBe(403);
+    expect(res.json()).toEqual(WAITING_ANSWER);
+    expect(byExternal(db, 'hl-jo')!.state).toBe('waiting');
+    // Again (the fast path), and through /auth/session: still waiting.
+    expect((await me(a, 'jo@family.example')).statusCode).toBe(403);
+    expect((await a.inject({ url: '/api/auth/session', remoteAddress: PROXY, headers: hl('hl-jo', 'Jo', 'adult', 'jo@family.example') })).json()).toMatchObject({ waiting: true });
+    const waiting = (await a.inject({ url: '/api/people/waiting', remoteAddress: PROXY, headers: HL_ALEX })).json();
+    expect(waiting).toEqual([expect.objectContaining({ id: byExternal(db, 'hl-jo')!.id, declinedBefore: true, verifiedAddress: 'jo@family.example' })]);
+    // The record names no one: only an HMAC under a key derived from the sealing key.
+    const rows = db.select().from(t.declinedPerson).all();
+    expect(rows).toHaveLength(1);
+    expect(rows[0]!.mac).toMatch(/^[0-9a-f]{64}$/);
+    expect(everyCell(db).match(/hl-jo/g)).toHaveLength(1); // the waiting row's own external id, nothing else
+    const { createHash } = await import('node:crypto');
+    expect(rows[0]!.mac).not.toBe(createHash('sha256').update('hl-jo').digest('hex'));
+  });
+
+  it('it does not expire, and holds for a waiting person too: an address at the domain arriving later still waits', async () => {
+    const { app: a, db } = await app(cfg);
+    rule(db, DOMAIN);
+    await me(a);
+    decline(db, byExternal(db, 'hl-jo')!.id, key(), new Date(Date.now() - 400 * 86_400_000));
+    await me(a);
+    expect((await me(a, 'jo@family.example')).statusCode).toBe(403);
+    expect(byExternal(db, 'hl-jo')!.state).toBe('waiting');
+  });
+
+  it('an admin approving them later works, and lifts the decline', async () => {
+    const { app: a, db } = await app(cfg);
+    await me(a);
+    decline(db, byExternal(db, 'hl-jo')!.id, key());
+    rule(db, DOMAIN);
+    await me(a, 'jo@family.example');
+    const p = approve(db, byExternal(db, 'hl-jo')!.id, 'adult', key());
+    expect(p).toMatchObject({ state: 'active', role: 'adult' });
+    expect(db.select().from(t.declinedPerson).all()).toHaveLength(0);
+    expect((await me(a, 'jo@family.example')).statusCode).toBe(200);
+  });
+
+  it('another person\'s decline does not hold anyone else back', async () => {
+    const { app: a, db } = await app(cfg);
+    await a.inject({ url: '/api/me', remoteAddress: PROXY, headers: hl('hl-kim', 'Kim', 'adult') });
+    decline(db, byExternal(db, 'hl-kim')!.id, key());
+    rule(db, DOMAIN);
+    expect((await me(a, 'jo@family.example')).statusCode).toBe(200);
+  });
+
+  it('the decline and approve routes remember and lift it, with the sealing key\'s key', async () => {
+    const k = declinedKey(Buffer.from(TEST_SEALING_KEY, 'base64'));
+    // Under HomersLab both routes are refused until homeward#253 (fresh sign-in): driven here where a fresh sign-in
+    // exists (standalone), on a waiting row that carries a Homeward id.
+    const { app: s0, db } = await app(standalone());
+    const { createSession } = await import('../src/auth/sessions');
+    const cookie = `philobiblos_session=${createSession(db, 'p_alex', null, new Date()).token}`;
+    db.insert(t.person).values({ id: 'p_jo', externalId: 'hl-jo', name: 'Jo', role: 'adult', state: 'waiting', arrivedAt: new Date().toISOString() }).run();
+    expect((await s0.inject({ method: 'POST', url: '/api/people/waiting/p_jo/decline', headers: { cookie, origin: ORIGIN } })).statusCode).toBe(204);
+    expect(wasDeclined(db, k, 'hl-jo')).toBe(true);
+    db.insert(t.person).values({ id: 'p_jo2', externalId: 'hl-jo', name: 'Jo', role: 'adult', state: 'waiting', arrivedAt: new Date().toISOString() }).run();
+    expect((await s0.inject({ url: '/api/people/waiting', headers: { cookie } })).json()).toEqual([expect.objectContaining({ id: 'p_jo2', declinedBefore: true })]);
+    expect((await s0.inject({ method: 'POST', url: '/api/people/waiting/p_jo2/approve', headers: { cookie, origin: ORIGIN }, payload: {} })).statusCode).toBe(200);
+    expect(wasDeclined(db, k, 'hl-jo')).toBe(false);
+    // Under HomersLab: refused (no fresh sign-in from the edge yet).
+    const { app: a, db: db2 } = await app(cfg);
+    await me(a);
+    expect((await a.inject({ method: 'POST', url: `/api/people/waiting/${byExternal(db2, 'hl-jo')!.id}/decline`, remoteAddress: PROXY, headers: { ...HL_ALEX, origin: ORIGIN } })).statusCode).toBe(403);
+  });
+
+  it('without a sealing key to remember declines by, the rule matches no one (fail closed)', async () => {
+    const noKey = loadConfig({ ...base, PHILOBIBLOS_EDGE_IDENTITY: 'homerslab-v2', PHILOBIBLOS_SEALING_KEY: '' });
+    expect(declinedKeyOf(noKey)).toBeNull();
+    const { app: a, db } = await app(noKey);
+    rule(db, DOMAIN);
+    expect((await me(a, 'jo@family.example')).statusCode).toBe(403);
+    expect(byExternal(db, 'hl-jo')!.state).toBe('waiting');
+    // The rule is not offered at all then: no address is kept for it.
     expect(everyCell(db)).not.toContain('jo@family.example');
   });
 });

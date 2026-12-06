@@ -10,6 +10,7 @@
 // - The address is kept as in slice 4a: on a waiting person's request (join_request.verified_address) while a rule asks
 //   for it, shown to admins, and gone when they are decided or lapse; someone the rule let in keeps only the domain
 //   (person.admitted_domain).
+// - A decline holds against it (household/declined.ts): whom an admin declined waits again, until an admin approves them.
 // - Setting a domain lets people in, so it needs a fresh sign-in (auth/hook.ts requireFreshSignIn: refused under HomersLab
 //   until homeward#253); removing it only narrows, so an admin may do that at once.
 import { eq, isNull } from 'drizzle-orm';
@@ -19,6 +20,7 @@ import * as t from '../db/schema';
 import type { Identity, Role } from '../identity';
 import { mailDomain } from './join-code';
 import { arrive, type Arrival } from './waiting';
+import { declinedKeyOf, wasDeclined } from './declined';
 
 type MailCfg = Pick<Config, 'mode' | 'edgeEmail' | 'publicMailDomains'>;
 
@@ -65,7 +67,13 @@ export function setEdgeMailDomain(cfg: MailCfg, db: Db, given: unknown): string 
   return d;
 }
 
-/** A person the edge sends, with the household's mail-domain rule (the auth hook and /auth/session). */
-export function arriveFromEdge(cfg: MailCfg, db: Db, id: Identity & { role: Role }, now = new Date()): Arrival {
-  return arrive(db, id, now, () => edgeMailDomain(cfg, db));
+/**
+ * A person the edge sends, with the household's mail-domain rule (the auth hook and /auth/session). A decline holds
+ * against the rule (household/declined.ts); without a key to remember declines by, the rule matches no one.
+ */
+export function arriveFromEdge(cfg: MailCfg & Pick<Config, 'sealingKey'>, db: Db, id: Identity & { role: Role }, now = new Date()): Arrival {
+  return arrive(db, id, now, {
+    domain: () => (declinedKeyOf(cfg) ? edgeMailDomain(cfg, db) : null),
+    declined: (externalId) => { const k = declinedKeyOf(cfg); return k === null || wasDeclined(db, k, externalId); },
+  });
 }

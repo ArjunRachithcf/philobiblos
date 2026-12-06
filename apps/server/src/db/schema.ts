@@ -135,6 +135,13 @@ export const joinCodeSent = sqliteTable('join_code_sent', {
   addressMac: text('address_mac').notNull(),
 }, (t) => [index('join_code_sent_at').on(t.sentAt)]);
 
+// Under HomersLab, people an admin declined (philobiblos#34 slice 4b, household/declined.ts): the mail-domain rule skips
+// them until an admin approves them. An HMAC of the Homeward id (key from the sealing key), never the id itself.
+export const declinedPerson = sqliteTable('declined_person', {
+  mac: text('mac').primaryKey(),
+  declinedAt: text('declined_at').notNull(),
+});
+
 export const householdSettings = sqliteTable('household_settings', {
   id: integer('id').primaryKey(),
   budgetMinC: integer('budget_min_c').notNull().default(10000),

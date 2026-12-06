@@ -113,6 +113,11 @@ CREATE TABLE join_code_sent (              -- slice 4a: the codes sent in the la
 );
 CREATE INDEX join_code_sent_at ON join_code_sent(sent_at);
 
+CREATE TABLE declined_person (           -- HomersLab, slice 4b: whom an admin declined; the mail-domain rule skips them until an admin approves them
+  mac         TEXT PRIMARY KEY NOT NULL,  -- HMAC-SHA-256 of the Homeward id, key HKDF(sealing key, 'declined-person'); never the id
+  declined_at TEXT NOT NULL
+);
+
 CREATE TABLE household_settings (
   id                INTEGER PRIMARY KEY NOT NULL CHECK (id = 1),
   budget_min_c      INTEGER NOT NULL DEFAULT 10000,

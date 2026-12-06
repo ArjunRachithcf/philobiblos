@@ -1595,6 +1595,8 @@ export interface components {
             matchesRules: boolean | null;
             /** @description the address a code verified for their link's mail-domain rule (slice 4a); under HomersLab, the address the edge passes as verified, while the household's mail-domain rule is set (slice 4b: an address at another domain, since one at the rule's is let in). Kept on the request alone, gone once they are decided or lapse */
             verifiedAddress: string | null;
+            /** @description under HomersLab: an admin declined them before and none has approved them since, so the household's mail-domain rule does not let them in (slice 4b); an admin may still approve them */
+            declinedBefore: boolean;
             /** @description under HomersLab, false unless their Homeward role is admin (the ceiling) */
             mayBeAdmin: boolean;
         };

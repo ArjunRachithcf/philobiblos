@@ -1,7 +1,7 @@
 {
   "version": "6",
   "dialect": "sqlite",
-  "id": "c619a123-d6de-4634-a661-b2fb26c4b4d8",
+  "id": "09c1ae7d-f029-4096-8380-4f5822faaf43",
   "prevId": "cd9dc296-2ea7-481e-8cb2-8dac3b97df75",
   "tables": {
     "ai_run": {
@@ -1228,6 +1228,30 @@
           "value": "\"copy\".\"source\" IN ('order','invoice','manual','seed')"
         }
       }
+    },
+    "declined_person": {
+      "name": "declined_person",
+      "columns": {
+        "mac": {
+          "name": "mac",
+          "type": "text",
+          "primaryKey": true,
+          "notNull": true,
+          "autoincrement": false
+        },
+        "declined_at": {
+          "name": "declined_at",
+          "type": "text",
+          "primaryKey": false,
+          "notNull": true,
+          "autoincrement": false
+        }
+      },
+      "indexes": {},
+      "foreignKeys": {},
+      "compositePrimaryKeys": {},
+      "uniqueConstraints": {},
+      "checkConstraints": {}
     },
     "home_network": {
       "name": "home_network",
