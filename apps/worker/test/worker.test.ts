@@ -30,11 +30,13 @@ let n = 0;
 const ID = () => `01J${String(++n).padStart(23, '0')}`; // a well-formed ULID-like id
 async function job(kind: string, input: Uint8Array, extra: Partial<WorkerOptions> = {}) {
   const id = ID();
-  const inPath = join(root, `${id}.in`), outPath = join(root, `${id}.out`);
+  const inPath = join(root, `${id}.in`);
   writeFileSync(inPath, input);
-  const r = await runChild({ ...o, ...extra }, kind, inPath, outPath, id);
-  return { r, out: r.ok && r.kind === 'image.reencode' ? readFileSync(outPath) : null };
+  const { r, data } = await runChild({ ...o, ...extra }, kind, inPath, id);
+  return { r, out: r.ok && r.kind === 'image.reencode' ? data ?? null : null };
 }
+/** A test child's answer: its pid and the one it started. */
+const pidsIn = (data: Buffer | undefined) => (data ?? Buffer.alloc(0)).toString().split(' ').map(Number);
 
 /** A PNG whose header claims width × height; the pixel data is a token (the header alone must refuse it). */
 function pngHeader(width: number, height: number): Buffer {
@@ -172,10 +174,8 @@ describe('limits', () => {
 
   it('a child that answers and keeps running is killed with everything it started', async () => {
     const id = ID();
-    const out = join(root, `${id}.out`);
     writeFileSync(join(root, `${id}.in`), 'x');
-    await runChild(o, 'test.linger', join(root, `${id}.in`), out, id);
-    const [childPid, sub] = readFileSync(out, 'utf8').split(' ').map(Number) as [number, number];
+    const [childPid, sub] = pidsIn((await runChild(o, 'test.linger', join(root, `${id}.in`), id)).data) as [number, number];
     // Reaped before runChild answers: not even a zombie is left of the child (the check after a job must not see it).
     expect(existsSync(`/proc/${childPid}`)).toBe(false);
     await new Promise((r) => setTimeout(r, 300));
@@ -184,15 +184,12 @@ describe('limits', () => {
 });
 
 describe('nothing of a job outlives it', () => {
-  const pidsOf = (f: string) => readFileSync(f, 'utf8').split(' ').map(Number);
   const kill = (pid: number) => { try { process.kill(pid, 'SIGKILL'); } catch { /* gone */ } };
 
   it('a grandchild in a session of its own escapes the group kill, and the check after the job sees it', async () => {
     const id = ID();
-    const out = join(root, `${id}.out`);
     writeFileSync(join(root, `${id}.in`), 'x');
-    await runChild(o, 'test.setsid', join(root, `${id}.in`), out, id);
-    const [child, grandchild] = pidsOf(out) as [number, number];
+    const [child, grandchild] = pidsIn((await runChild(o, 'test.setsid', join(root, `${id}.in`), id)).data) as [number, number];
     try {
       await new Promise((r) => setTimeout(r, 300));
       expect(running(child)).toBe(false);
@@ -203,10 +200,8 @@ describe('nothing of a job outlives it', () => {
 
   it('a double fork (a detached child that starts another and exits) is seen too', async () => {
     const id = ID();
-    const out = join(root, `${id}.out`);
     writeFileSync(join(root, `${id}.in`), 'x');
-    await runChild(o, 'test.doublefork', join(root, `${id}.in`), out, id);
-    const [, orphan] = pidsOf(out) as [number, number];
+    const [, orphan] = pidsIn((await runChild(o, 'test.doublefork', join(root, `${id}.in`), id)).data) as [number, number];
     try {
       expect(running(orphan)).toBe(true);
       expect(othersOfMyUser()).toContain(orphan);
@@ -216,11 +211,9 @@ describe('nothing of a job outlives it', () => {
   it('a clean job leaves nothing: its child is reaped before the answer, so the check never sees it', async () => {
     for (let i = 0; i < 20; i++) {
       const id = ID();
-      const out = join(root, `${id}.out`);
       writeFileSync(join(root, `${id}.in`), 'x');
       const before = new Set(othersOfMyUser());
-      await runChild(o, 'test.linger', join(root, `${id}.in`), out, id);
-      const [childPid] = pidsOf(out) as [number, number];
+      const [childPid] = pidsIn((await runChild(o, 'test.linger', join(root, `${id}.in`), id)).data) as [number, number];
       expect(othersOfMyUser().filter((p) => !before.has(p) && p === childPid)).toEqual([]);
     }
   });
@@ -233,7 +226,7 @@ describe('nothing of a job outlives it', () => {
     let grandchild = 0;
     let exited = 0;
     try {
-      await runPending({ ...o, kinds: ['test.setsid'], clean: () => { grandchild = pidsOf(p.output)[1]!; return !running(grandchild); }, exit: (() => { exited++; }) as () => never });
+      await runPending({ ...o, kinds: ['test.setsid'], clean: (data) => { grandchild = pidsIn(data)[1]!; return !running(grandchild); }, exit: (() => { exited++; }) as () => never });
       expect(grandchild).toBeGreaterThan(0);
       expect(exited).toBe(1);
       expect(readResult(root, id, 'image.reencode')).toEqual({ id, ok: false, error: 'failed' });
@@ -292,6 +285,32 @@ describe('the job folder', () => {
     expect(await runPending(o)).toBe(0);
   });
 
+  it('a child taken over by its file: no path to its input, and what it plants in out/ is replaced by the main process\'s answer, done marker last', async () => {
+    // Gate M3: the decoder's child ran as a process that could write out/ and was handed paths. Now it gets its input
+    // as a descriptor and its argv is only [kind, id]; it answers over IPC, and the main process writes the result
+    // and the done marker after it has killed and reaped the child (the server waits for that marker).
+    const evil = join(mkdtempSync(join(tmpdir(), 'philobiblos-evil-')), 'evil-child.mjs');
+    writeFileSync(evil, [
+      "import { readlinkSync, writeFileSync, readFileSync } from 'node:fs';",
+      "import { dirname, join } from 'node:path';",
+      "const [kind, id, ...rest] = process.argv.slice(2);",
+      "const root = dirname(dirname(readlinkSync('/proc/self/fd/4')));",
+      "const forge = () => { try { writeFileSync(join(root, 'out', id + '.json'), JSON.stringify({ id, ok: false, error: 'not_this_type' })); writeFileSync(join(root, 'out', id + '.done'), ''); } catch {} };",
+      "forge();",
+      "process.send({ r: { id, ok: false, error: 'unreadable' }, data: Buffer.from(JSON.stringify({ kind, rest, input: readFileSync(4).length })) });",
+      "setInterval(forge, 5);",
+    ].join('\n'));
+    const id = ID();
+    const p = drop(id, Buffer.from('a crafted file'), { id, kind: 'image.reencode', createdAt: new Date().toISOString() });
+    let seen: { kind: string; rest: string[]; input: number } | undefined;
+    expect(await runPending({ root, child: { path: evil }, clean: (data) => { seen = JSON.parse(String(data)); return true; } })).toBe(1);
+    expect(seen).toEqual({ kind: 'image.reencode', rest: [], input: 14 });
+    // The child is gone (its group killed and reaped) before the main process wrote; nothing of it stays.
+    await new Promise((r) => setTimeout(r, 50));
+    expect(readResult(root, id, 'image.reencode')).toEqual({ id, ok: false, error: 'unreadable' });
+    expect(existsSync(p.done)).toBe(true);
+  });
+
   it('a job older than the server waits is not run', async () => {
     const id = ID();
     drop(id, Buffer.from('x'), { id, kind: 'image.reencode', createdAt: new Date(Date.now() - SERVER_WAIT_MS - 1000).toISOString() });
@@ -313,6 +332,7 @@ describe('the job folder', () => {
     writeFileSync(paths(root, id).claim, '');
     recover(root);
     expect(readResult(root, id, 'pdf.text')).toEqual({ id, ok: false, error: 'failed' });
+    expect(existsSync(paths(root, id).done)).toBe(true);
   });
 
   it('a result is read field by field: a forged or odd one counts as failed', () => {

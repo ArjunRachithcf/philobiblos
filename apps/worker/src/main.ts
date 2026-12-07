@@ -2,11 +2,13 @@
 // and memory and process limits (docker-compose.yml). It sees only the job folder, reads in/ (mounted read-only) and
 // writes only out/. It takes jobs one at a time; each runs in a child process, the leader of its own process group,
 // with a heap limit and a wall-clock limit (a video's is longer), and the whole group, ffmpeg included, is killed once
-// the result is in (or the time is up). Anything that goes wrong becomes a fixed error code.
+// the result is in (or the time is up). The child gets its input as a descriptor this process opened and answers over
+// IPC; this process alone writes out/, the job's done marker last, once the child is reaped (the server waits for it
+// before it drops the next job). Anything that goes wrong becomes a fixed error code.
 import { fork } from 'node:child_process';
-import { closeSync, constants, existsSync, lstatSync, openSync, readFileSync, readdirSync, rmSync, utimesSync } from 'node:fs';
+import { closeSync, constants, existsSync, fstatSync, lstatSync, openSync, readFileSync, readdirSync, rmSync, utimesSync } from 'node:fs';
 import { fileURLToPath } from 'node:url';
-import { JOB_ID, MEDIA_KINDS, clampLimits, dirs, paths, serverWaitMs, writeAtomic, type MediaKind, type MediaResult } from '@philobiblos/contracts/media';
+import { JOB_ID, MEDIA_KINDS, MEDIA_LIMITS, clampLimits, dirs, paths, serverWaitMs, writeAtomic, type MediaKind, type MediaResult } from '@philobiblos/contracts/media';
 import { resolveEnv } from '@philobiblos/contracts/env';
 
 export interface WorkerOptions {
@@ -20,8 +22,9 @@ export interface WorkerOptions {
   /**
    * After each job, before its result: false if something of that job outlived it (main() passes `onlyMe`). The
    * result then says 'failed' and the worker exits, so Docker restarts the container and its PID namespace goes too.
+   * `data`: what the child answered (its tests' children answer their pids).
    */
-  clean?: () => boolean;
+  clean?: (data?: Buffer) => boolean;
   exit?: () => never;
 }
 
@@ -33,41 +36,85 @@ function killGroup(pid: number | undefined) {
   try { process.kill(-pid, 'SIGKILL'); } catch { /* gone already */ }
 }
 
-/** Runs one job in a child process and returns its result; never throws. The child never outlives this. */
-export function runChild(o: WorkerOptions, kind: string, input: string, output: string, id: string): Promise<MediaResult> {
+/** What a job's child answers over IPC: its result, and the output bytes (a JPEG, or a video's frames back to back). */
+export interface ChildAnswer { r: MediaResult; data?: Buffer }
+
+/** The most output bytes a job may give back (an image's JPEG, or every frame of a video). */
+const MAX_DATA = Math.max(MEDIA_LIMITS.maxOutput, MEDIA_LIMITS.framesMax * MEDIA_LIMITS.frameMaxBytes);
+
+/** The input, opened by the worker for the child: never through a link, never blocking, a regular file. */
+function openInput(path: string): number | null {
+  let fd: number;
+  try { fd = openSync(path, constants.O_RDONLY | constants.O_NOFOLLOW | constants.O_NONBLOCK); } catch { return null; }
+  try { if (fstatSync(fd).isFile()) return fd; } catch { /* gone */ }
+  closeSync(fd);
+  return null;
+}
+
+/**
+ * Runs one job in a child process and returns its answer; never throws. The child never outlives this: the answer
+ * comes once the child's whole group is killed and the child reaped. The child gets the input as its descriptor 4 (the
+ * worker opened it) and no path, and answers over IPC; it writes nothing (gate fixes: only this process writes out/).
+ */
+export function runChild(o: WorkerOptions, kind: string, input: string, id: string): Promise<ChildAnswer> {
   const { timeoutMs, heapMb } = clampLimits(o, kind);
+  const fd = openInput(input);
+  if (fd === null) return Promise.resolve({ r: { id, ok: false, error: 'unreadable' } });
   return new Promise((resolve) => {
     let done = false;
-    const child = fork(o.child?.path ?? here('./child.js'), [kind, input, output, id], {
-      execArgv: [...(o.child?.execArgv ?? []), `--max-old-space-size=${heapMb}`],
-      // The child gets no environment of the worker's beyond what it needs, and no stdin.
-      env: { NODE_ENV: 'production', ...(process.env.PHILOBIBLOS_WORKER_TEST === '1' ? { PHILOBIBLOS_WORKER_TEST: '1' } : {}) },
-      stdio: ['ignore', 'ignore', 'pipe', 'ipc'],
-      serialization: 'json',
-      detached: true,
-    });
+    let child: ReturnType<typeof fork>;
+    try {
+      child = fork(o.child?.path ?? here('./child.js'), [kind, id], {
+        execArgv: [...(o.child?.execArgv ?? []), `--max-old-space-size=${heapMb}`],
+        // The child gets no environment of the worker's beyond what it needs, no stdin, and the input as descriptor 4.
+        env: { NODE_ENV: 'production', ...(process.env.PHILOBIBLOS_WORKER_TEST === '1' ? { PHILOBIBLOS_WORKER_TEST: '1' } : {}) },
+        stdio: ['ignore', 'ignore', 'pipe', 'ipc', fd],
+        // Buffers cross as bytes (a JPEG, frames), not as JSON arrays of numbers.
+        serialization: 'advanced',
+        detached: true,
+      });
+    } catch {
+      closeSync(fd);
+      resolve({ r: { id, ok: false, error: 'failed' } });
+      return;
+    }
+    closeSync(fd); // the child has its own copy
     // The answer counts only once the child is gone: its group killed, and the child itself reaped (its exit status
     // collected), so the check for leftovers after the job never sees the job's own child still on its way out.
     const exited = new Promise<void>((ok) => {
       if (child.exitCode !== null || child.signalCode !== null) ok();
       else child.once('exit', () => ok());
     });
-    const finish = (r: MediaResult) => {
+    const finish = (a: ChildAnswer) => {
       if (done) return;
       done = true;
       clearTimeout(timer);
       killGroup(child.pid);
-      if (!child.pid) { resolve(r); return; } // never started: nothing to wait for
-      void exited.then(() => resolve(r));
+      if (!child.pid) { resolve(a); return; } // never started: nothing to wait for
+      void exited.then(() => resolve(a));
     };
     let stderr = '';
     child.stderr?.on('data', (d: Buffer) => { stderr = (stderr + d.toString()).slice(-2000); });
-    const timer = setTimeout(() => finish({ id, ok: false, error: 'timeout' }), timeoutMs);
-    child.on('message', (m) => finish(m as MediaResult));
-    child.on('error', () => finish({ id, ok: false, error: 'failed' }));
-    child.on('exit', () => finish({ id, ok: false, error: /heap out of memory|allocation failed/i.test(stderr) ? 'out_of_memory' : 'failed' }));
+    const timer = setTimeout(() => finish({ r: { id, ok: false, error: 'timeout' } }), timeoutMs);
+    child.on('message', (m) => finish(answerOf(m, id)));
+    child.on('error', () => finish({ r: { id, ok: false, error: 'failed' } }));
+    child.on('exit', () => finish({ r: { id, ok: false, error: /heap out of memory|allocation failed/i.test(stderr) ? 'out_of_memory' : 'failed' } }));
   });
 }
+
+/** The child's message as an answer: a result for this job, and bytes within the cap; anything else failed. */
+function answerOf(m: unknown, id: string): ChildAnswer {
+  const failed: ChildAnswer = { r: { id, ok: false, error: 'failed' } };
+  if (!m || typeof m !== 'object') return failed;
+  const { r, data } = m as { r?: unknown; data?: unknown };
+  if (!r || typeof r !== 'object' || (r as { id?: unknown }).id !== id) return failed;
+  if (data === undefined) return { r: r as MediaResult };
+  if (!(data instanceof Uint8Array) || data.length > MAX_DATA) return failed;
+  return { r: r as MediaResult, data: Buffer.from(data.buffer, data.byteOffset, data.length) };
+}
+
+/** The bytes a result says it has: an image's, or its frames' together. */
+const bytesOf = (r: MediaResult) => (!r.ok ? 0 : r.kind === 'image.reencode' ? r.bytes : r.kind === 'video.frames' ? r.frames.reduce((k, f) => k + f.bytes, 0) : 0);
 
 /** Creates the claim; false if it exists already (the job ran, or is running). Never through a link. */
 function claim(path: string): boolean {
@@ -91,15 +138,23 @@ export async function runPending(o: WorkerOptions): Promise<number> {
     try { job = JSON.parse(readFileSync(p.job, 'utf8')) as typeof job; } catch { /* not JSON, or gone */ }
     const kind = kinds.includes(job.kind as string) ? (job.kind as MediaKind) : null;
     const created = typeof job.createdAt === 'string' ? Date.parse(job.createdAt) : NaN;
-    let r: MediaResult;
+    let a: ChildAnswer;
     // A job nobody waits for any more (the server gave up) is not run: its input stays unread.
-    if (!(now() - created <= serverWaitMs(kind ?? undefined))) r = { id, ok: false, error: 'timeout' };
-    else if (!kind) r = { id, ok: false, error: 'not_this_type' };
-    else r = await runChild(o, kind, p.input, p.output, id);
-    const clean = o.clean?.() ?? true;
-    if (!clean) r = { id, ok: false, error: 'failed' };
+    if (!(now() - created <= serverWaitMs(kind ?? undefined))) a = { r: { id, ok: false, error: 'timeout' } };
+    else if (!kind) a = { r: { id, ok: false, error: 'not_this_type' } };
+    else a = await runChild(o, kind, p.input, id);
+    // The child is reaped by now. Something of the job's that outlived it: the job fails, and the worker exits below.
+    const clean = o.clean?.(a.data) ?? true;
+    let r = clean ? a.r : { id, ok: false as const, error: 'failed' as const };
+    // Only this process writes out/: the output (exactly the bytes the result names), the result, then the done marker.
+    const want = bytesOf(r);
+    if (r.ok && want > 0) {
+      if (a.data?.length === want) writeAtomic(p.output, a.data);
+      else r = { id, ok: false, error: 'failed' };
+    }
     if (!r.ok) rmSync(p.output, { force: true });
     writeAtomic(p.result, JSON.stringify(r));
+    writeAtomic(p.done, '');
     if (!clean) (o.exit ?? (() => process.exit(1)))();
   }
   return ran;
@@ -118,7 +173,10 @@ export function recover(root: string): void {
   const d = dirs(root);
   for (const f of readdirSync(d.out)) {
     const id = f.slice(0, -'.claim'.length);
-    if (f.endsWith('.claim') && JOB_ID.test(id) && !existsSync(paths(root, id).result)) writeAtomic(paths(root, id).result, JSON.stringify({ id, ok: false, error: 'failed' }));
+    if (f.endsWith('.claim') && JOB_ID.test(id) && !existsSync(paths(root, id).done)) {
+      if (!existsSync(paths(root, id).result)) writeAtomic(paths(root, id).result, JSON.stringify({ id, ok: false, error: 'failed' }));
+      writeAtomic(paths(root, id).done, '');
+    }
     if (f.startsWith('.w-')) rmSync(`${d.out}/${f}`, { force: true });
   }
 }

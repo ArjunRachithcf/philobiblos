@@ -4,7 +4,9 @@
 // - in/ is the server's: it drops a job there (its input, then its description, each written to a fresh name and
 //   renamed, so the worker never sees half a file). The worker only reads it: in docker-compose.yml it is mounted
 //   read-only into the worker, which runs as another user.
-// - out/ is the worker's: a claim, a result and an output file per job, and its heartbeat. The worker cannot replace
+// - out/ is the worker's: a claim, a result, an output file and a done marker per job, and its heartbeat, written by
+//   the worker's main process only (a job's child gets its input as a descriptor and answers over IPC), the done marker
+//   last, once the child is reaped, and the server waits for it. The worker cannot replace
 //   out/ itself (its parent is not the worker's), and the server opens every file in it without following links or
 //   blocking (O_NOFOLLOW | O_NONBLOCK), takes regular files only and reads no more than a cap; the result is then
 //   checked field by field against the job's id and kind.
@@ -154,6 +156,9 @@ export const paths = (root: string, id: string) => {
   return {
     input: join(d.in, `${id}.bin`), job: join(d.in, `${id}.json`),
     claim: join(d.out, `${id}.claim`), result: join(d.out, `${id}.json`), output: join(d.out, `${id}.out`),
+    // Written by the worker's main process last, once the job's child is gone (killed and reaped): the server takes the
+    // result, and drops its next job into in/, only then (gate fixes).
+    done: join(d.out, `${id}.done`),
   };
 };
 

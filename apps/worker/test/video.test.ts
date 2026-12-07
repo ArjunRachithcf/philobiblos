@@ -36,9 +36,9 @@ let n = 0;
 const ID = () => `01V${String(++n).padStart(23, '0')}`;
 async function job(input: string, extra: Partial<WorkerOptions> = {}) {
   const id = ID();
-  const outPath = join(dir, `${id}.out`);
-  const r = await runChild({ ...o, ...extra }, 'video.frames', input, outPath, id);
-  return { r, out: r.ok ? readFileSync(outPath) : null };
+  // The child gets the video as a descriptor and answers its frames over IPC (it writes no file).
+  const { r, data } = await runChild({ ...o, ...extra }, 'video.frames', input, id);
+  return { r, out: r.ok ? data ?? null : null };
 }
 const at = (r: Awaited<ReturnType<typeof job>>['r']) => (r.ok && r.kind === 'video.frames' ? r.frames.map((f) => f.at) : []);
 

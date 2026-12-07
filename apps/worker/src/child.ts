@@ -1,34 +1,49 @@
-// One job, in its own process (main.ts starts it with a heap limit and kills it after the time limit): reads the claimed
-// input, writes the output next to the result, and tells the parent the result over IPC. Nothing else.
-import { readFileSync, writeFileSync } from 'node:fs';
-import type { MediaKind, MediaResult } from '@philobiblos/contracts/media';
+// One job, in its own process (main.ts starts it with a heap limit and kills it after the time limit): reads its input
+// from descriptor 4, which the worker opened for it (it is given no path), and answers over IPC with its result and the
+// output's bytes. It writes no file: the worker's main process alone writes out/ (gate fixes).
+import { fstatSync, readSync } from 'node:fs';
+import { MEDIA_LIMITS, type MediaKind, type MediaResult } from '@philobiblos/contracts/media';
 import { JobError, pdfText, reencodeImage } from './jobs';
 import { videoFrames } from './video';
 
-const [kind, inputPath, outputPath, id] = process.argv.slice(2) as [MediaKind | 'test.spin' | 'test.alloc' | 'test.linger' | 'test.setsid' | 'test.doublefork', string, string, string];
+/** The input's descriptor (main.ts runChild's stdio[4]). */
+export const INPUT_FD = 4;
 
-async function run(): Promise<MediaResult> {
+const [kind, id] = process.argv.slice(2) as [MediaKind | 'test.spin' | 'test.alloc' | 'test.linger' | 'test.setsid' | 'test.doublefork', string];
+
+interface Answer { r: MediaResult; data?: Buffer }
+
+/** The input, read whole from its descriptor (images and PDFs), within the kind's limit. */
+function readInput(max: number): Buffer {
+  const size = fstatSync(INPUT_FD).size;
+  if (size > max) throw new JobError('too_large');
+  const buf = Buffer.alloc(size + 1);
+  let n = 0;
+  for (let k; n < buf.length && (k = readSync(INPUT_FD, buf, n, buf.length - n, n)) > 0;) n += k;
+  if (n > max) throw new JobError('too_large');
+  return buf.subarray(0, n);
+}
+
+const answer = (a: Answer) => new Promise<void>((ok) => process.send!(a, () => ok()));
+
+async function run(): Promise<Answer> {
   if (kind === 'video.frames') {
     // The video is never read in here whole: ffmpeg gets a descriptor of it (video.ts).
-    const frames = await videoFrames(inputPath);
-    writeFileSync(outputPath, Buffer.concat(frames.map((f) => f.data)), { mode: 0o640 });
-    return { id, ok: true, kind, frames: frames.map(({ width, height, data, at }) => ({ width, height, bytes: data.length, at })) };
+    const frames = await videoFrames(INPUT_FD);
+    return { r: { id, ok: true, kind, frames: frames.map(({ width, height, data, at }) => ({ width, height, bytes: data.length, at })) }, data: Buffer.concat(frames.map((f) => f.data)) };
   }
-  const input = readFileSync(inputPath);
   if (kind === 'image.reencode') {
-    const r = await reencodeImage(input);
-    writeFileSync(outputPath, r.data, { mode: 0o640 }); // the server reads it as a member of the group
-    return { id, ok: true, kind, width: r.width, height: r.height, format: 'jpeg', bytes: r.data.length };
+    const r = await reencodeImage(readInput(MEDIA_LIMITS.maxInput[kind]));
+    return { r: { id, ok: true, kind, width: r.width, height: r.height, format: 'jpeg', bytes: r.data.length }, data: r.data };
   }
-  if (kind === 'pdf.text') return { id, ok: true, kind, ...(await pdfText(input)) };
+  if (kind === 'pdf.text') return { r: { id, ok: true, kind, ...(await pdfText(readInput(MEDIA_LIMITS.maxInput[kind]))) } };
   // Only for the worker's own tests (PHILOBIBLOS_WORKER_TEST=1): a job that never ends, and one that eats its heap.
   if (process.env.PHILOBIBLOS_WORKER_TEST === '1' && kind === 'test.spin') for (;;) { /* until killed */ }
-  // …and one that answers, then keeps running with a process of its own (both must be killed with the answer).
+  // …and one that answers (its pid and its own process's, as the data), then keeps running: both must be killed with it.
   if (process.env.PHILOBIBLOS_WORKER_TEST === '1' && kind === 'test.linger') {
     const { spawn } = await import('node:child_process');
     const sub = spawn(process.execPath, ['-e', 'setInterval(() => {}, 1000)'], { stdio: 'ignore' });
-    writeFileSync(outputPath, `${process.pid} ${sub.pid}`);
-    process.send!({ id, ok: false, error: 'failed' } satisfies MediaResult);
+    await answer({ r: { id, ok: false, error: 'failed' }, data: Buffer.from(`${process.pid} ${sub.pid}`) });
     for (;;) await new Promise((r) => setTimeout(r, 1000));
   }
   // …and one whose own child starts a session of its own (setsid), out of reach of the group kill.
@@ -36,23 +51,22 @@ async function run(): Promise<MediaResult> {
     const { spawn } = await import('node:child_process');
     const sub = spawn(process.execPath, ['-e', 'setInterval(() => {}, 1000)'], { stdio: 'ignore', detached: true });
     sub.unref();
-    writeFileSync(outputPath, `${process.pid} ${sub.pid}`);
-    process.send!({ id, ok: false, error: 'failed' } satisfies MediaResult);
+    await answer({ r: { id, ok: false, error: 'failed' }, data: Buffer.from(`${process.pid} ${sub.pid}`) });
     for (;;) await new Promise((r) => setTimeout(r, 1000));
   }
   // …and a double fork: a detached child starts another in a session of its own and exits, so it is nobody's child.
   if (process.env.PHILOBIBLOS_WORKER_TEST === '1' && kind === 'test.doublefork') {
     const { spawnSync } = await import('node:child_process');
-    const inner = `const s = require('node:child_process').spawn(process.execPath, ['-e', 'setInterval(() => {}, 1000)'], { stdio: 'ignore', detached: true }); s.unref(); require('node:fs').writeFileSync(${JSON.stringify(outputPath)}, process.pid + ' ' + s.pid);`;
-    spawnSync(process.execPath, ['-e', inner], { stdio: 'ignore' });
-    process.send!({ id, ok: false, error: 'failed' } satisfies MediaResult);
+    const inner = "const s = require('node:child_process').spawn(process.execPath, ['-e', 'setInterval(() => {}, 1000)'], { stdio: 'ignore', detached: true }); s.unref(); process.stdout.write(process.pid + ' ' + s.pid);";
+    const out = spawnSync(process.execPath, ['-e', inner], { stdio: ['ignore', 'pipe', 'ignore'] }).stdout;
+    await answer({ r: { id, ok: false, error: 'failed' }, data: Buffer.from(out) });
     for (;;) await new Promise((r) => setTimeout(r, 1000));
   }
   if (process.env.PHILOBIBLOS_WORKER_TEST === '1' && kind === 'test.alloc') { const keep: string[] = []; for (;;) keep.push('x'.repeat(1 << 20) + keep.length); }
-  return { id, ok: false, error: 'failed' };
+  return { r: { id, ok: false, error: 'failed' } };
 }
 
 run().then(
-  (r) => process.send!(r, () => process.exit(0)),
-  (e) => process.send!({ id, ok: false, error: e instanceof JobError ? e.code : 'failed' } satisfies MediaResult, () => process.exit(0)),
+  (a) => process.send!(a, () => process.exit(0)),
+  (e) => process.send!({ r: { id, ok: false, error: e instanceof JobError ? e.code : 'failed' } satisfies MediaResult }, () => process.exit(0)),
 );

@@ -57,9 +57,19 @@ export interface Plan { every: number; read: number }
  * Opens the input: no link, a regular file, within the size limit, a container we take; `same`: the very file opened
  * before (each process gets a descriptor of its own: they would share the file offset). The caller closes it.
  */
-export function openVideo(path: string, same?: { dev: number; ino: number }): { fd: number; container: Container; dev: number; ino: number } {
+export function openVideo(src: string | number, same?: { dev: number; ino: number }): { fd: number; container: Container; dev: number; ino: number } {
   let fd: number;
-  try { fd = openSync(path, constants.O_RDONLY | constants.O_NOFOLLOW | constants.O_NONBLOCK); } catch { throw new JobError('unreadable'); }
+  // A descriptor the worker handed over (child.ts): a fresh open of that very file, its own offset, through
+  // /proc/self/fd (a link by nature, so without O_NOFOLLOW) and then held to the descriptor's file.
+  let held: { dev: number; ino: number } | undefined = same;
+  try {
+    if (typeof src === 'number') {
+      const s0 = fstatSync(src);
+      held = same ?? { dev: s0.dev, ino: s0.ino };
+      fd = openSync(`/proc/self/fd/${src}`, constants.O_RDONLY | constants.O_NONBLOCK);
+    } else fd = openSync(src, constants.O_RDONLY | constants.O_NOFOLLOW | constants.O_NONBLOCK);
+  } catch { throw new JobError('unreadable'); }
+  same = held;
   try {
     const s = fstatSync(fd);
     if (!s.isFile() || (same && (s.dev !== same.dev || s.ino !== same.ino))) throw new JobError('unreadable');
@@ -204,10 +214,10 @@ export async function toJpegs(frames: PpmFrames['frames'], every: number, maxByt
 }
 
 /** A video file to its frames: open, probe, plan, then decode from a descriptor of its own of the same file. */
-export async function videoFrames(path: string, limits: Partial<Rlimits> = {}) {
-  const first = openVideo(path);
+export async function videoFrames(src: string | number, limits: Partial<Rlimits> = {}) {
+  const first = openVideo(src);
   let p: Probe;
   try { p = await probe(first.fd, first.container, limits); } finally { closeSync(first.fd); }
-  const again = openVideo(path, first);
+  const again = openVideo(src, first);
   try { return await decode(again.fd, again.container, plan(p), limits); } finally { closeSync(again.fd); }
 }

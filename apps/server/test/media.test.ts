@@ -31,7 +31,7 @@ const imageResult = (id: string, bytes = JPEG.length) => ({ id, ok: true, kind: 
  * A stand-in for a compromised worker: for every job it finds, `answer` may plant anything in out/ (it gets the job's
  * paths); a plain answer is written as the result, with an output file if given.
  */
-function fakeWorker(root: string, answer: (id: string, p: ReturnType<typeof paths>) => { result?: object | string; output?: Buffer } | null | void) {
+function fakeWorker(root: string, answer: (id: string, p: ReturnType<typeof paths>) => { result?: object | string; output?: Buffer; done?: false } | null | void) {
   const d = prepareDirs(root);
   writeFileSync(d.alive, '');
   const seen = new Set<string>();
@@ -43,9 +43,12 @@ function fakeWorker(root: string, answer: (id: string, p: ReturnType<typeof path
       seen.add(id);
       const p = paths(root, id);
       const a = answer(id, p);
-      if (!a) continue;
-      if (a.output) writeFileSync(p.output, a.output);
-      if (a.result) writeAtomic(p.result, typeof a.result === 'string' ? a.result : JSON.stringify(a.result));
+      if (a === null) continue; // no answer (yet)
+      if (a?.output) writeFileSync(p.output, a.output);
+      if (a?.result) writeAtomic(p.result, typeof a.result === 'string' ? a.result : JSON.stringify(a.result));
+      // The worker's main process writes the done marker last, once it has reaped the job's child (an answer that
+      // planted its own files counts as finished too).
+      if (a?.done !== false) writeAtomic(p.done, '');
     }
   }, 10);
   return () => clearInterval(timer);
@@ -146,6 +149,23 @@ describe('the media client', () => {
     });
   });
 
+  it('a result without the done marker (a decoder answering early and staying around) is not taken; the next job waits', async () => {
+    // Gate M3: a child taken over by its file wrote its own job's result at once and stayed alive to read the next
+    // job's input from in/. The server now takes a result only after the worker's main process wrote the done marker.
+    const seen: string[] = [];
+    await withWorker((id) => { seen.push(id); return { result: { id, ok: false, error: 'unreadable' }, done: false }; }, async (root) => {
+      const [a, b] = await Promise.all([
+        runMediaJob(root, 'image.reencode', Buffer.from('attacker share'), { pollMs: 10, waitMs: 300 }),
+        runMediaJob(root, 'image.reencode', Buffer.from('another adult\'s photo'), { pollMs: 10, waitMs: 300 }),
+      ]);
+      expect(a).toMatchObject({ ok: false, error: 'timeout' });
+      expect(b).toMatchObject({ ok: false, error: 'timeout' });
+      // The second job reached in/ only after the first was taken back: never both at once.
+      expect(seen).toHaveLength(2);
+      expect(readdirSync(dirs(root).in)).toEqual([]);
+    });
+  });
+
   it('too large never reaches the folder', async () => {
     await withWorker(() => null, async (root) => {
       expect(await runMediaJob(root, 'pdf.text', Buffer.alloc(10 * 1024 * 1024 + 1))).toMatchObject({ ok: false, error: 'too_large' });
@@ -164,7 +184,7 @@ describe('the media client', () => {
     let release = () => {};
     const gate = new Promise<void>((r) => { release = r; });
     let seen = 0;
-    await withWorker((id, p) => { seen++; void gate.then(() => writeAtomic(p.result, JSON.stringify({ id, ok: false, error: 'unreadable' }))); return null; }, async (root) => {
+    await withWorker((id, p) => { seen++; void gate.then(() => { writeAtomic(p.result, JSON.stringify({ id, ok: false, error: 'unreadable' })); writeAtomic(p.done, ''); }); return null; }, async (root) => {
       const runs = Array.from({ length: MAX_WAITING + 1 }, () => runMediaJob(root, 'pdf.text', Buffer.from('%PDF-'), { pollMs: 10 }));
       expect(await runMediaJob(root, 'pdf.text', Buffer.from('%PDF-'))).toMatchObject({ ok: false, error: 'busy' });
       await new Promise((r) => setTimeout(r, 100));

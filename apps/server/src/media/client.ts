@@ -5,8 +5,9 @@
 // kind (`readResult`), and a returned image, or each of a video's frames, walked marker by marker (`cleanJpeg`) without
 // decoding it.
 //
-// One job is in flight at a time, so in/ never holds anyone else's file for a compromised decoder to read; a few more
-// may wait, and beyond that the answer is 'busy'.
+// One job is in flight at a time, and the next is written only after the worker has reaped this one's child (its done
+// marker), so in/ never holds anyone else's file while a compromised decoder runs; a few more may wait, and beyond
+// that the answer is 'busy'.
 import { rmSync } from 'node:fs';
 import { ulid } from 'ulid';
 import { MEDIA_LIMITS, serverWaitMs, checkDirs, paths, prepareDirs, readResult, readUntrusted, workerAlive, writeAtomic, type MediaKind, type MediaResult } from '@philobiblos/contracts/media';
@@ -81,7 +82,10 @@ async function runOne(root: string, kind: MediaKind, input: Uint8Array, o: { pol
     for (;;) {
       // Every round: the worker must not have swapped a folder for a link.
       checkDirs(root);
-      const r = readResult(root, id, kind);
+      // Only once the worker's main process has reaped the job's child and written the done marker (after the output
+      // and the result): a decoder taken over by its file can't answer early and stay around for the next job's input.
+      const done = readUntrusted(p.done, 0);
+      const r = Buffer.isBuffer(done) ? readResult(root, id, kind) : null;
       if (r) {
         if (!r.ok || r.kind === 'pdf.text') return r;
         if (r.kind === 'video.frames') {
@@ -107,6 +111,6 @@ async function runOne(root: string, kind: MediaKind, input: Uint8Array, o: { pol
   } finally {
     // Whatever happened, nothing of this job stays in the shared folder (rm removes a link, never what it points at;
     // something that is not a file is left for the worker's own clean-up).
-    for (const f of [p.input, p.job, p.claim, p.result, p.output]) { try { rmSync(f, { force: true }); } catch { /* not a file */ } }
+    for (const f of [p.input, p.job, p.claim, p.result, p.output, p.done]) { try { rmSync(f, { force: true }); } catch { /* not a file */ } }
   }
 }
