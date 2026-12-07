@@ -18,16 +18,19 @@ describe('gate round 2 (outside N1): sign-in steps keep no state a flood could f
   it('a step works once, for the client it was made for, until it expires; a forged or altered one never', () => {
     const steps = new SignInSteps(120_000, 3);
     const id = steps.issue('challenge-1', 'client-a', 1_000);
-    expect(steps.redeem(id, 'client-b', 2_000)).toBeNull(); // another client
-    expect(steps.redeem(id, 'client-a', 2_000)).toBe('challenge-1');
-    expect(steps.redeem(id, 'client-a', 2_000)).toBeNull(); // once
+    expect(steps.take(id, 'client-b', 2_000)).toBeNull(); // another client
+    const held = steps.take(id, 'client-a', 2_000);
+    expect(held).toMatchObject({ challenge: 'challenge-1' });
+    expect(steps.take(id, 'client-a', 2_000)).toBeNull(); // held while it is verified
+    expect(steps.spend((held as { key: string }).key, 'client-a', 2_000)).toBe(true);
+    expect(steps.take(id, 'client-a', 2_000)).toBeNull(); // once
     const late = steps.issue('challenge-2', 'client-a', 1_000);
-    expect(steps.redeem(late, 'client-a', 1_000 + 120_001)).toBeNull(); // expired
+    expect(steps.take(late, 'client-a', 1_000 + 120_001)).toBeNull(); // expired
     const [body, mac] = steps.issue('challenge-3', 'client-a', 1_000).split('.');
     const other = Buffer.from(JSON.stringify({ c: 'mine', e: 100_000 })).toString('base64url');
-    expect(steps.redeem(`${other}.${mac}`, 'client-a', 2_000)).toBeNull();
-    expect(steps.redeem(`${body}.${mac}x`, 'client-a', 2_000)).toBeNull();
-    expect(new SignInSteps().redeem(`${body}.${mac}`, 'client-a', 2_000)).toBeNull(); // another server's secret
+    expect(steps.take(`${other}.${mac}`, 'client-a', 2_000)).toBeNull();
+    expect(steps.take(`${body}.${mac}x`, 'client-a', 2_000)).toBeNull();
+    expect(new SignInSteps().take(`${body}.${mac}`, 'client-a', 2_000)).toBeNull(); // another server's secret
   });
   it('1500 options from 250 addresses leave the household\'s sign-in working', async () => {
     const db = household();
@@ -67,7 +70,7 @@ describe('gate round 2 (outside N2): the edge is refused when the container\'s s
 });
 
 describe('gate round 2 (outside, slow bodies): every body but a share\'s upload has a short deadline', () => {
-  it('a body sent a byte at a time is cut at the deadline; a share upload is left to its own limits', async () => {
+  it('a body sent a byte at a time is cut at the deadline, an unauthorised share upload\'s too', async () => {
     const db = openDb(':memory:');
     const cfg = loadConfig({ PHILOBIBLOS_MODE: 'standalone', PHILOBIBLOS_DATA_DIR: mkdtempSync(join(tmpdir(), 'gate2-outside-')), PHILOBIBLOS_EGRESS: 'off' });
     const { app } = await buildApp(cfg, db, { webauthn: fakeWebAuthn(), bodyDeadlineMs: 300 });
@@ -83,7 +86,8 @@ describe('gate round 2 (outside, slow bodies): every body but a share\'s upload 
     });
     const [signIn, share] = await Promise.all([slow('/api/auth/sign-in/options'), slow('/api/shares')]);
     expect(signIn).toBeLessThan(1_200);
-    expect(share).toBeGreaterThanOrEqual(1_400); // still open when the test closed it
+    // Round 3: a share upload without a token or session is no exception (test/gate3-outside.test.ts has one that is).
+    expect(share).toBeLessThan(1_200);
     await app.close();
   });
 });

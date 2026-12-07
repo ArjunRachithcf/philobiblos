@@ -140,25 +140,32 @@ export async function authRoutes(app: FastifyInstance, cfg: Config, db: Db, weba
 
   app.post<{ Body: { challengeId?: unknown; response?: unknown } }>('/auth/sign-in/verify', { config: limited }, async (req, reply) => {
     if (!standaloneOnly(reply)) return;
-    const challenge = signInSteps.redeem(req.body?.challengeId, client(req));
-    if (challenge === 'full') return full(reply);
-    if (!challenge) return reply.code(401).send({ error: 'this sign-in step expired; start again' });
-    const id = webauthn.credentialId(req.body?.response);
-    const key = id ? db.select().from(t.passkey).where(eq(t.passkey.id, id)).get() : undefined;
-    // A waiting person signs in too, to the one "waiting" page (the auth hook answers them nothing else).
-    const p = key ? anyPerson(db, key.personId) : undefined;
-    // One answer for every failure: which passkeys exist is nobody's business.
-    const refuse = () => reply.code(401).send({ error: 'that passkey did not sign you in' });
-    if (!key || !p || p.role === 'kid') return refuse();
-    // A request unanswered for 7 days lapsed: its person goes, and the passkey signs no one in.
-    if (hasLapsed(p)) { lapseWaiting(db); return refuse(); }
-    const ok = await webauthn.verifyAuthentication({
-      response: req.body?.response, challenge,
-      credential: { id: key.id, publicKey: key.publicKey, counter: key.counter, transports: JSON.parse(key.transportsJson) as string[] },
-    });
-    if (!ok) return refuse();
-    db.update(t.passkey).set({ counter: ok.newCounter, lastUsedAt: new Date().toISOString() }).where(eq(t.passkey.id, key.id)).run();
-    return signIn(req, reply, p.id, key.id);
+    const step = signInSteps.take(req.body?.challengeId, client(req));
+    if (step === 'full') return full(reply);
+    if (!step) return reply.code(401).send({ error: 'this sign-in step expired; start again' });
+    const challenge = step.challenge;
+    // Remembered only if it signs someone in (round 3); released whatever else happens.
+    let spent = false;
+    try {
+      const id = webauthn.credentialId(req.body?.response);
+      const key = id ? db.select().from(t.passkey).where(eq(t.passkey.id, id)).get() : undefined;
+      // A waiting person signs in too, to the one "waiting" page (the auth hook answers them nothing else).
+      const p = key ? anyPerson(db, key.personId) : undefined;
+      // One answer for every failure: which passkeys exist is nobody's business.
+      const refuse = () => reply.code(401).send({ error: 'that passkey did not sign you in' });
+      if (!key || !p || p.role === 'kid') return refuse();
+      // A request unanswered for 7 days lapsed: its person goes, and the passkey signs no one in.
+      if (hasLapsed(p)) { lapseWaiting(db); return refuse(); }
+      const ok = await webauthn.verifyAuthentication({
+        response: req.body?.response, challenge,
+        credential: { id: key.id, publicKey: key.publicKey, counter: key.counter, transports: JSON.parse(key.transportsJson) as string[] },
+      });
+      if (!ok) return refuse();
+      spent = true;
+      if (!signInSteps.spend(step.key, client(req))) return full(reply);
+      db.update(t.passkey).set({ counter: ok.newCounter, lastUsedAt: new Date().toISOString() }).where(eq(t.passkey.id, key.id)).run();
+      return signIn(req, reply, p.id, key.id);
+    } finally { if (!spent) signInSteps.release(step.key); }
   });
 
   app.post('/auth/sign-out', { config: { auth: 'public' } }, async (req, reply) => {

@@ -1,5 +1,6 @@
 // The Inbox, phone shares and share tokens (M3 e; contracts/openapi.yaml tag inbox). The rules are in src/inbox/ and
 // src/shares/; who may do what is in their headers, and the threat model in docs/security.md.
+import { bodyDeadlineSpared } from '../net/body-deadline';
 import type { FastifyInstance, FastifyReply } from 'fastify';
 import type { Config } from '../config';
 import type { Db } from '../db/open';
@@ -40,9 +41,11 @@ export async function inboxRoutes(app: FastifyInstance, cfg: Config, db: Db, sha
   const rate = new Limiter(SHARE_RATE.max, SHARE_RATE.windowMs);
   app.post('/shares', { config: { auth: 'person-or-share-token' } }, async (req, reply) => {
     const me = req.caller!.personId;
-    // A 429 is answered before the body is read: the connection closes after it, so the unread upload cannot hold the
-    // socket open until the request timeout (philobiblos#23).
+    // Signed in or a token that passed (the auth hook): the upload's own deadline from here (app.ts BODY_DEADLINE_MS).
     if (!rate.hit(me)) return reply.code(429).header('connection', 'close').send({ error: 'too many shares: wait a few minutes' });
+    bodyDeadlineSpared(req);
+    // (A 429 is answered before the body is read: the connection closes after it, so the unread upload cannot hold
+    // the socket open until the request timeout, philobiblos#23.)
     try {
       const row = await receiveShare(req, db, { dataDir: cfg.dataDir, workDir: cfg.workDir, personId: me, tokenId: req.caller!.tokenId });
       // Files go to the media worker first; either way the AI reads the share after (ShareProcessor's `after`).

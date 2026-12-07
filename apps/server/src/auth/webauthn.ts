@@ -140,26 +140,35 @@ export class Challenges {
 
 /** How long a sign-in step lasts: the WebAuthn ceremony's own timeout, with room for a slow authenticator. */
 export const SIGN_IN_STEP_MS = 120_000;
-/** The most redeemed steps remembered (until they expire, for replay): past it, a redemption is refused, never forgotten. */
+/** The most redeemed steps remembered (until they expire, for replay): past it, a sign-in is refused, never forgotten. */
 export const SIGN_IN_USED_MAX = 50_000;
+/** Per client: steps being verified at once, and successful sign-ins remembered (round 3). */
+export const SIGN_IN_PER_CLIENT = { inFlight: 5, used: 50 } as const;
 
 /**
  * Sign-in steps without server state (gate round 2): a store of waiting steps, however capped, let anyone fill it and
  * keep the household from signing in. The step id carries its challenge and expiry, with an HMAC over both and the
- * client's key (net/proxy.ts clientKey) under a secret made at start; only redeemed ids are remembered, until they
- * expire, so each works once. A restart forgets the secret: steps under way start again.
+ * client's key (net/proxy.ts clientKey) under a secret made at start. A step is held while its passkey is verified
+ * (`take`, a few per client) and remembered only once it signed someone in (`spend`), until it expires, so each works
+ * once (round 3: remembering every MAC-valid attempt, failed ones included, let a flood fill that memory). A restart
+ * forgets the secret: steps under way start again.
  */
 export class SignInSteps {
   private readonly secret = randomBytes(32);
-  private readonly used = new Map<string, number>();
-  constructor(private readonly ttlMs = SIGN_IN_STEP_MS, private readonly usedMax = SIGN_IN_USED_MAX) {}
+  private readonly used = new Map<string, { until: number; client: string }>();
+  private readonly inFlight = new Map<string, string>();
+  constructor(private readonly ttlMs = SIGN_IN_STEP_MS, private readonly usedMax = SIGN_IN_USED_MAX, private readonly perClient: { inFlight: number; used: number } = SIGN_IN_PER_CLIENT) {}
   private mac(body: string, client: string) { return createHmac('sha256', this.secret).update(`${body}\n${client}`).digest('base64url'); }
   issue(challenge: string, client: string, now = Date.now()): string {
     const body = Buffer.from(JSON.stringify({ c: challenge, e: now + this.ttlMs })).toString('base64url');
     return `${body}.${this.mac(body, client)}`;
   }
-  /** The step's challenge, once, for the client it was issued to and before it expires; else null ('full' when too many were redeemed lately). */
-  redeem(id: unknown, client: string, now = Date.now()): string | null | 'full' {
+  /**
+   * The step's challenge, held for its verification, for the client it was issued to and before it expires; null when
+   * it is not one, or was used or is being used; 'full' when this client verifies too many at once or the memory of
+   * used steps is full. The caller then calls spend (it signed someone in) or release (it did not).
+   */
+  take(id: unknown, client: string, now = Date.now()): { key: string; challenge: string } | null | 'full' {
     if (typeof id !== 'string' || id.length > 1024) return null;
     const [body, mac, extra] = id.split('.');
     if (!body || !mac || extra !== undefined) return null;
@@ -169,10 +178,25 @@ export class SignInSteps {
     let step: { c?: unknown; e?: unknown };
     try { step = JSON.parse(Buffer.from(body, 'base64url').toString('utf8')) as typeof step; } catch { return null; }
     if (typeof step.c !== 'string' || typeof step.e !== 'number' || step.e <= now || step.e > now + this.ttlMs) return null;
-    for (const [k, e] of this.used) if (e <= now) this.used.delete(k);
-    if (this.used.has(body)) return null;
-    if (this.used.size >= this.usedMax) return 'full';
-    this.used.set(body, step.e);
-    return step.c;
+    for (const [k, u] of this.used) if (u.until <= now) this.used.delete(k);
+    if (this.used.has(body) || this.inFlight.has(body)) return null;
+    let mine = 0;
+    for (const c of this.inFlight.values()) if (c === client) mine++;
+    if (mine >= this.perClient.inFlight) return 'full';
+    this.inFlight.set(body, client);
+    return { key: body, challenge: step.c };
   }
+  /** The step signed someone in: remembered until it expires. False when there is no room (the sign-in is refused). */
+  spend(key: string, client: string, now = Date.now()): boolean {
+    this.inFlight.delete(key);
+    let mine = 0;
+    for (const u of this.used.values()) if (u.client === client) mine++;
+    if (this.used.size >= this.usedMax || mine >= this.perClient.used) return false;
+    let until = now + this.ttlMs;
+    try { until = (JSON.parse(Buffer.from(key, 'base64url').toString('utf8')) as { e: number }).e; } catch { /* the default */ }
+    this.used.set(key, { until, client });
+    return true;
+  }
+  /** The step signed no one in: free again (a wrong passkey may be followed by the right one), and nothing kept. */
+  release(key: string): void { this.inFlight.delete(key); }
 }

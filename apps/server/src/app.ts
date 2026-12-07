@@ -1,4 +1,6 @@
 // The Fastify app: /api (contracts/openapi.yaml) and, when built, the web app's static files.
+import { MARK, unmark } from './knowledge/private-ideas';
+import { BODY_DEADLINE_MS, BODY_TIMERS, SPARED } from './net/body-deadline';
 import { existsSync } from 'node:fs';
 import Fastify, { type FastifyInstance } from 'fastify';
 import fastifyCookie from '@fastify/cookie';
@@ -60,8 +62,8 @@ export interface BuiltApp {
   imports: ImportLookups;
 }
 
-/** How long any request but a share's upload may take to send its body. */
-export const BODY_DEADLINE_MS = 30_000;
+
+export { BODY_DEADLINE_MS } from './net/body-deadline';
 
 export interface AppOptions { bodyDeadlineMs?: number; connectors?: Registry; ai?: AiJobOptions; push?: Egress; logger?: boolean; shareLimits?: Partial<typeof SHARE_LIMITS>; webauthn?: WebAuthn; jobs?: Partial<JobDeps>; media?: typeof runMediaJob; shareRetryMs?: number;
   /** Tests only: the book client's lookup (so nothing is looked up for real). */
@@ -100,16 +102,28 @@ export async function buildApp(cfg: Config, db: Db, opts: AppOptions = {}): Prom
     requestTimeout: SHARE_UPLOADS.deadlineMs + 60_000,
   });
   // A request's body must have arrived within BODY_DEADLINE_MS (gate round 2: a body sent a byte at a time held a
-  // connection for the six minutes requestTimeout allows, and enough of them held the server). A share's upload has
-  // its own deadline and idle limit (shares.ts SHARE_UPLOADS), so it is the one route left to them.
+  // connection for the six minutes requestTimeout allows, and enough of them held the server). The timer runs until the
+  // request has ended, whatever was answered meanwhile, and a reply sent before the body ended closes the connection
+  // (round 3: an early 401 cleared it). A share's upload is spared it only once its token or session passed
+  // (bodyDeadlineSpared, routes/inbox.ts): its own deadline and idle limit then hold (shares.ts SHARE_UPLOADS).
   const bodyDeadline = opts.bodyDeadlineMs ?? BODY_DEADLINE_MS;
-  app.addHook('onRequest', (req, reply, done) => {
-    if (req.method === 'POST' && req.url.split('?')[0] === '/api/shares') { done(); return; }
+  app.addHook('onRequest', (req, _reply, done) => {
+    if (req.raw.complete) { done(); return; }
     const timer = setTimeout(() => { if (!req.raw.complete) req.raw.socket.destroy(); }, bodyDeadline);
     timer.unref();
-    reply.raw.once('close', () => clearTimeout(timer));
+    BODY_TIMERS.set(req.raw, timer);
     req.raw.once('end', () => clearTimeout(timer));
+    req.raw.once('close', () => clearTimeout(timer));
     done();
+  });
+  app.addHook('onSend', async (req, reply) => {
+    if (!req.raw.complete && !SPARED.has(req.raw)) void reply.header('connection', 'close');
+  });
+  // An idea's name kept apart from another person's private one carries a mark nobody may see (knowledge/private-ideas.ts).
+  app.addHook('onSend', async (_req, _reply, payload) => (typeof payload === 'string' && payload.includes(MARK) ? unmark(payload) : payload));
+  app.addHook('onResponse', async (req) => {
+    // Answered, the body still coming: nothing more is read from this connection.
+    if (!req.raw.complete && !SPARED.has(req.raw)) req.raw.socket.destroy();
   });
   // Every response: no framing, no sniffing, no referrer, scripts and styles from Philobiblos only, nothing from the network
   // on page render (ADR 0003, ADR 0009).
