@@ -62,6 +62,17 @@ export function importTarget(db: Db, viewerId: string, personId: string): Person
   return p;
 }
 
+/**
+ * Whether an import may still write its person's library: its importer is still an adult member who acts for them (it
+ * is their own, or the person is still a kid). An import an adult made for a kid stops writing when the kid becomes an
+ * adult (or the importer a kid), checked at every write, as importTarget is at the start.
+ */
+export function importWritable(db: Db, imp: Pick<ImportRec, 'personId' | 'importedBy'>): boolean {
+  const by = getPerson(db, imp.importedBy);
+  const p = getPerson(db, imp.personId);
+  return Boolean(by && by.role !== 'kid' && p && (p.id === by.id || p.role === 'kid'));
+}
+
 // Matching -----------------------------------------------------------------
 
 interface Known { id: string; authors: string[]; isbn13: string | null }
@@ -130,6 +141,7 @@ interface Placed { status: ImportStatus; finishedAt: string | null; owned: boole
 
 /** A row's book, now known: the reading, the copy if owned, and the book on the import's list. */
 function place(db: Db, imp: ImportRec, bookId: string, added: boolean, r: Placed, iso: string) {
+  if (!importWritable(db, imp)) throw new ImportError(404, 'no such person');
   importReading(db, imp.personId, bookId, r.status, r.finishedAt, iso);
   if (r.owned) own(db, bookId, iso);
   db.insert(t.importBook).values({ importId: imp.id, bookId, added: added ? 1 : 0 })
@@ -320,7 +332,9 @@ export class ImportLookups {
     };
     const rows = this.db.select().from(t.importRow).where(and(eq(t.importRow.importId, imp.id), eq(t.importRow.state, 'pending'))).orderBy(asc(t.importRow.idx)).limit(IMPORT_LOOKUPS).all();
     let ix: Index | null = null;
+    let stale = false;
     for (const r of rows) {
+      if (stale) return;
       let found: Identified | null | 'ambiguous' = null;
       if (r.isbn13) { const isbn13 = r.isbn13; found = await ask(() => identify(this.egress, { isbn13 })); }
       if (found === null && r.title) { const title = r.title; found = await ask(() => identify(this.egress, { title, author: r.author })); }
@@ -334,6 +348,8 @@ export class ImportLookups {
         const tx = tx0 as unknown as Db;
         // The import or the row may have gone meanwhile (its person removed, say).
         if (!tx.select({ x: t.importRow.idx }).from(t.importRow).where(and(eq(t.importRow.importId, imp.id), eq(t.importRow.idx, r.idx), eq(t.importRow.state, 'pending'))).get()) return;
+        // No longer theirs to write (the kid it was for is an adult now): the row waits, and nothing is placed.
+        if (!importWritable(tx, imp)) { stale = true; return; }
         if (!hit) { tx.update(t.importRow).set({ state: 'unmatched' }).where(and(eq(t.importRow.importId, imp.id), eq(t.importRow.idx, r.idx))).run(); return; }
         const iso = now().toISOString();
         const kid = getPerson(tx, imp.personId)?.role === 'kid';
@@ -352,6 +368,7 @@ export class ImportLookups {
       });
     }
     // The import's books whose data it has not read yet: looked up as the metadata job does (and kept for it), then proposed from.
+    if (stale || !importWritable(this.db, imp)) return;
     const books = this.db.select({ book: t.book }).from(t.importBook).innerJoin(t.book, eq(t.book.id, t.importBook.bookId))
       .where(and(eq(t.importBook.importId, imp.id), eq(t.importBook.proposed, 0))).orderBy(asc(t.book.id)).limit(IMPORT_META).all();
     for (const { book: b } of books) {
@@ -457,6 +474,8 @@ export function unmatchedRows(db: Db, importId: string, decided: ReadonlyMap<num
 
 /** The import's Inbox item, or null when nothing of it waits. */
 export function importItem(db: Db, imp: ImportRec, decided: ReadonlyMap<number, string> | undefined): S['InboxItem'] | null {
+  // An import that may no longer write its person's library (household/people: they are an adult now) has nothing to add.
+  if (!importWritable(db, imp)) return null;
   const rows = unmatchedRows(db, imp.id, decided);
   if (!rows.length) return null;
   const p = getPerson(db, imp.personId);

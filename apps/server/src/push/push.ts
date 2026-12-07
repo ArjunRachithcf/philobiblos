@@ -40,7 +40,7 @@ export const pushEgressRules = (hosts: readonly string[] = DEFAULT_PUSH_HOSTS): 
 /** The server's push client: PHILOBIBLOS_PUSH_HOSTS as its whole allowlist, off with PHILOBIBLOS_EGRESS=off. */
 export const pushClient = (cfg: Pick<Config, 'pushHosts' | 'egress'>, o: Partial<EgressOptions> = {}): Egress => createEgress({ ...o, rules: pushEgressRules(cfg.pushHosts), enabled: cfg.egress });
 
-export type PushKind = 'plan' | 'test' | 'join';
+export type PushKind = 'plan' | 'test' | 'join' | 'people';
 
 /**
  * `join` pushes (someone waits to join, philobiblos#34): at most 6 an hour for the household, to its admins; under
@@ -64,6 +64,22 @@ export function joinNotifier(db: Db, cfg: Pick<Config, 'sealingKey' | 'mode'>, e
     // No admin to tell yet (a new HomersLab household): the hour's budget is kept for when there is one.
     const admins = household(db).filter((p) => p.role === 'admin' && (cfg.mode !== 'homerslab' || (p.seenAt !== null && p.seenAt >= since))).map((p) => p.id);
     if (admins.length && limit.hit('join')) void notify(db, cfg, egress, 'join', { people: admins }).catch(() => undefined);
+  };
+}
+
+/** `people` pushes (a role changed, someone removed; gate fixes): at most 10 an hour for the household. */
+export const PEOPLE_PUSH = { max: 10, windowMs: 3_600_000 } as const;
+
+/**
+ * Standalone: an admin changed someone's role or removed them. The household's other admins are told (the kind alone),
+ * and the person too while they are an adult or an admin (a kid has no devices; a removed person none), so a rogue or
+ * stolen admin session that makes someone an admin, or a kid and back, is seen by someone else at once.
+ */
+export function peopleNotifier(db: Db, cfg: Pick<Config, 'sealingKey'>, egress: Egress): (o: { personId: string; by: string }) => void {
+  const limit = new Limiter(PEOPLE_PUSH.max, PEOPLE_PUSH.windowMs);
+  return ({ personId, by }) => {
+    const told = household(db).filter((p) => p.id !== by && (p.role === 'admin' || p.id === personId)).map((p) => p.id);
+    if (told.length && limit.hit('people')) void notify(db, cfg, egress, 'people', { people: told }).catch(() => undefined);
   };
 }
 
@@ -124,12 +140,18 @@ export function checkSubscription(body: unknown, hosts: readonly string[] = DEFA
   return { endpoint: u.toString(), p256dh: b64u(fromB64u(p256dh)), auth: b64u(fromB64u(auth)) };
 }
 
-/** POST /push/subscriptions: this browser's subscription, for the signed-in adult. The same endpoint moves to them. */
+/**
+ * POST /push/subscriptions: this browser's subscription, for the signed-in adult. Saving your own endpoint again replaces
+ * it (new keys); an endpoint another person saved stays theirs (409): whoever knows a device's endpoint cannot take its
+ * notifications away from its person. On a device two people share, the one who has it turns it off first.
+ */
 export function subscribe(db: Db, personId: string, body: unknown, o: { hosts?: readonly string[]; now?: Date } = {}): { id: string } {
   const s = checkSubscription(body, o.hosts);
   const now = o.now ?? new Date();
   return db.transaction((tx) => {
-    tx.delete(t.pushSubscription).where(eq(t.pushSubscription.endpoint, s.endpoint)).run();
+    const held = tx.select({ personId: t.pushSubscription.personId }).from(t.pushSubscription).where(eq(t.pushSubscription.endpoint, s.endpoint)).get();
+    if (held && held.personId !== personId) throw new PushError(409, 'this device gets someone else\'s notifications: they turn them off on it first');
+    tx.delete(t.pushSubscription).where(and(eq(t.pushSubscription.endpoint, s.endpoint), eq(t.pushSubscription.personId, personId))).run();
     const n = tx.select({ n: count() }).from(t.pushSubscription).where(eq(t.pushSubscription.personId, personId)).get()!.n;
     if (n >= PUSH.perPerson) throw new PushError(409, `at most ${PUSH.perPerson} devices a person: remove one first`);
     const id = ulid();
@@ -154,12 +176,16 @@ export function unsubscribe(db: Db, personId: string, id: string): void {
  * Sends `kind` to the subscriptions of `people` (default: every adult), each encrypted for its browser, through the push
  * client. Kids' subscriptions (a person who became one) are deleted, never sent to.
  */
-export async function notify(db: Db, cfg: Pick<Config, 'sealingKey'>, egress: Egress, kind: PushKind, o: { people?: string[]; now?: () => Date } = {}): Promise<Outcome> {
+export async function notify(db: Db, cfg: Pick<Config, 'sealingKey'> & Partial<Pick<Config, 'mode'>>, egress: Egress, kind: PushKind, o: { people?: string[]; now?: () => Date } = {}): Promise<Outcome> {
   const now = o.now ?? (() => new Date());
   const everyone = household(db);
   const kids = everyone.filter((p) => p.role === 'kid').map((p) => p.id);
   if (kids.length) db.delete(t.pushSubscription).where(inArray(t.pushSubscription.personId, kids)).run();
-  const adults = everyone.filter((p) => p.role !== 'kid' && (!o.people || o.people.includes(p.id))).map((p) => p.id);
+  // Under HomersLab a person Homeward removed stays a member here until the provider reports it (not built yet): as for
+  // `join`, only people the edge sent in the last JOIN_PUSH.seenDays are told anything (a test push is your own, now).
+  const since = new Date(now().getTime() - JOIN_PUSH.seenDays * 86_400_000).toISOString();
+  const recent = (p: (typeof everyone)[number]) => cfg.mode !== 'homerslab' || kind === 'test' || (p.seenAt !== null && p.seenAt >= since);
+  const adults = everyone.filter((p) => p.role !== 'kid' && recent(p) && (!o.people || o.people.includes(p.id))).map((p) => p.id);
   const subs = adults.length ? db.select().from(t.pushSubscription).where(inArray(t.pushSubscription.personId, adults)).all() : [];
   if (!subs.length) return { status: 'done', detail: 'no devices to notify' };
   let keys: VapidKeys;

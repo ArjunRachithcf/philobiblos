@@ -227,7 +227,7 @@ export async function joinRoutes(app: FastifyInstance, cfg: Config, db: Db, weba
         const accepted = admission.outcome === 'accept';
         tx.insert(t.person).values({
           id: pending.personId!, name: pending.name!, role: RULE_ROLE, state: accepted ? 'active' : 'waiting', handle: accepted ? suggestHandle(tx, pending.name!) : null,
-          arrivedAt: now.toISOString(), settingsJson: '{}', ...(accepted ? { admittedLink: link.id, admittedBy: link.createdBy, admittedDomain: domainMatched ? link.mailDomain : null } : {}),
+          arrivedAt: now.toISOString(), settingsJson: '{}', passkeyEnrolled: 1, ...(accepted ? { admittedLink: link.id, admittedBy: link.createdBy, admittedDomain: domainMatched ? link.mailDomain : null } : {}),
         }).run();
         if (!accepted) {
           tx.insert(t.joinRequest).values({

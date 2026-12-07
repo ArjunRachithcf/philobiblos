@@ -147,6 +147,8 @@ export function becameKid(db: Db, id: string): void {
   db.delete(t.passkey).where(eq(t.passkey.personId, id)).run();
   db.delete(t.invite).where(eq(t.invite.personId, id)).run();
   db.delete(t.pushSubscription).where(eq(t.pushSubscription.personId, id)).run();
+  // Their share tokens too, as revoked (never deleted, so becoming an adult again brings none of them back).
+  db.update(t.shareToken).set({ revokedAt: new Date().toISOString() }).where(and(eq(t.shareToken.personId, id), isNull(t.shareToken.revokedAt))).run();
   // The themes they picked themselves were private to them (knowledge/themes.ts), and a kid's are every adult's to see:
   // hidden while they are a kid, never deleted; becameAdult shows them again.
   db.update(t.theme).set({ hidden: 1 }).where(and(eq(t.theme.personId, id), eq(t.theme.pickedBy, id), eq(t.theme.hidden, 0))).run();
@@ -169,19 +171,33 @@ export function revokeInvitesBy(db: Db, adminId: string): void {
   db.delete(t.invite).where(and(eq(t.invite.createdBy, adminId), eq(t.invite.kind, 'admin'), isNull(t.invite.usedAt))).run();
 }
 
-export function removePerson(db: Db, id: string, by: string): void {
+/**
+ * Removes a person and everything that is theirs. Their shares (theirs alone: nobody else ever saw them) go with them;
+ * the household's orders stay, their lines for this person kept as the remover's (an order is the household's record of
+ * what it bought), with any why built on the person's private data dropped. Returns the shares removed, whose kept files
+ * the caller deletes (data/shares/<id>).
+ */
+export function removePerson(db: Db, id: string, by: string): { shares: string[] } {
   const p = getPerson(db, id);
   if (!p) throw new HouseholdError(404, 'no such person');
   if (id === by) throw new HouseholdError(409, 'you cannot remove yourself');
   if (p.role === 'admin' && adminsWithPasskey(db, id) === 0) throw new HouseholdError(409, 'the household needs an admin who can sign in');
-  try {
-    db.transaction((tx) => {
-      revokeInvitesBy(tx as unknown as Db, id); // otherwise they would outlive their admin, with no one behind them
-      revokeJoinLinksBy(tx as unknown as Db, id); // their join links too, as revoked
-      purgeTakeawayRuns(tx as unknown as Db, id); // their runs go with them (ai_run.takeaways_of cascades)
-      tx.delete(t.person).where(eq(t.person.id, id)).run();
-    });
-  } catch {
-    throw new HouseholdError(409, 'this person still has shares or orders');
-  }
+  cutUploads((u) => u.personId === id, new ShareError(403, 'this person was removed'));
+  return db.transaction((tx0) => {
+    const tx = tx0 as unknown as Db;
+    revokeInvitesBy(tx, id); // otherwise they would outlive their admin, with no one behind them
+    revokeJoinLinksBy(tx, id); // their join links too, as revoked
+    purgeTakeawayRuns(tx, id); // their runs go with them (ai_run.takeaways_of cascades)
+    // Their shares: what was found in them goes from the backlogs it reached (as the share's), then the shares.
+    const shares = tx.select({ id: t.share.id }).from(t.share).where(eq(t.share.personId, id)).all().map((r) => r.id);
+    if (shares.length) {
+      tx.update(t.candidate).set({ shareId: null }).where(inArray(t.candidate.shareId, shares)).run();
+      tx.delete(t.share).where(inArray(t.share.id, shares)).run();
+    }
+    // The household's orders stay: the lines for them become the remover's, without a why private to them.
+    tx.update(t.orderLine).set({ why: null, whyAudience: null }).where(and(eq(t.orderLine.forPerson, id), eq(t.orderLine.whyAudience, id))).run();
+    tx.update(t.orderLine).set({ forPerson: by }).where(eq(t.orderLine.forPerson, id)).run();
+    tx.delete(t.person).where(eq(t.person.id, id)).run();
+    return { shares };
+  });
 }

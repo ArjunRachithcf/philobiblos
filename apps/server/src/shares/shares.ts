@@ -107,6 +107,10 @@ function cleanUrl(v: string | null): string | null {
 
 const staging = (dataDir: string, id: string) => join(dataDir, 'incoming', id);
 const kept = (dataDir: string, id: string) => join(dataDir, 'shares', id);
+/** A removed share's kept files (household/people.ts removePerson): gone with it. */
+export function removeShareFiles(dataDir: string, ids: readonly string[]): void {
+  for (const id of ids) if (/^[0-9A-Z]{26}$/.test(id)) { rmSync(kept(dataDir, id), { recursive: true, force: true }); rmSync(staging(dataDir, id), { recursive: true, force: true }); }
+}
 
 /**
  * Reads a multipart share (fields url, text, title, note; files `media`) within the upload limits, stages its files

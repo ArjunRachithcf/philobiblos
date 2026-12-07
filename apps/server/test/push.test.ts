@@ -131,6 +131,7 @@ describe('the application server key', () => {
     const none = loadConfig({ PHILOBIBLOS_MODE: 'homerslab', PHILOBIBLOS_DATA_DIR: '/nonexistent', PHILOBIBLOS_ORIGIN: 'https://shelf.example', PHILOBIBLOS_EDGE_IDENTITY: 'homerslab-v1', PHILOBIBLOS_TRUSTED_PROXY: '10.0.0.1' });
     expect(() => vapidKeys(db, none)).toThrow(PushError);
     db.insert(t.pushSubscription).values({ id: 's1', personId: 'p_alex', endpoint: ENDPOINT(), ...browser().keys, createdAt: new Date().toISOString() }).run();
+    db.update(t.person).set({ seenAt: new Date().toISOString() }).where(eq(t.person.id, 'p_alex')).run(); // the edge sent them lately
     const f = fakeEgress();
     expect(await notify(db, none, f.e, 'plan')).toMatchObject({ status: 'blocked' });
     expect(f.sent).toEqual([]);
@@ -188,7 +189,7 @@ describe('subscriptions', () => {
       expect(() => checkSubscription({ endpoint: ENDPOINT(), keys })).toThrow(PushError);
     }
   });
-  it('a person\'s own, at most 10; the same browser moves to whoever subscribed it last; removed only by its person', () => {
+  it('a person\'s own, at most 10; removed only by its person', () => {
     const db = household();
     const b = browser();
     for (let i = 0; i < PUSH.perPerson; i++) subscribe(db, 'p_alex', sub(browser(), i));
@@ -198,6 +199,19 @@ describe('subscriptions', () => {
     expect(() => unsubscribe(db, 'p_alex', id)).toThrow(/no such device/);
     unsubscribe(db, 'p_sam', id);
     expect(listSubscriptions(db, 'p_sam')).toEqual([]);
+  });
+  it('gate: an endpoint someone else saved stays theirs (409): knowing it takes nobody\'s notifications; your own is replaced', () => {
+    const db = household();
+    const { id } = subscribe(db, 'p_sam', sub(browser(), 'sams-phone'));
+    expect(() => subscribe(db, 'p_alex', sub(browser(), 'sams-phone'))).toThrow(expect.objectContaining({ status: 409 }));
+    expect(listSubscriptions(db, 'p_sam').map((x) => x.id)).toEqual([id]);
+    expect(listSubscriptions(db, 'p_alex')).toEqual([]);
+    // Sam saves it again (new keys): replaced, still one.
+    subscribe(db, 'p_sam', sub(browser(), 'sams-phone'));
+    expect(listSubscriptions(db, 'p_sam')).toHaveLength(1);
+    // Once Sam turns it off, someone else may have it.
+    unsubscribe(db, 'p_sam', listSubscriptions(db, 'p_sam')[0]!.id);
+    expect(subscribe(db, 'p_alex', sub(browser(), 'sams-phone')).id).toEqual(expect.any(String));
   });
   it('becoming a kid removes a person\'s devices', () => {
     const db = household();
@@ -325,5 +339,41 @@ describe('through the app', () => {
     const a = await app();
     expect((await a.app.inject({ url: '/api/push/key', headers: a.as('p_kid1') })).statusCode).toBe(403);
     expect((await a.app.inject({ method: 'POST', url: '/api/push/subscriptions', headers: { cookie: sessionCookie(a.db, 'p_sam'), origin: 'https://evil.example', 'content-type': 'application/json' }, payload: JSON.stringify(sub()) })).statusCode).toBe(403);
+  });
+});
+
+describe('gate: who is told what', () => {
+  it('under HomersLab the plan goes only to people the edge sent lately (a member Homeward removed stops getting it)', async () => {
+    const db = household();
+    const hl = loadConfig({ PHILOBIBLOS_MODE: 'homerslab', PHILOBIBLOS_DATA_DIR: '/nonexistent', PHILOBIBLOS_ORIGIN: 'https://shelf.example', PHILOBIBLOS_EDGE_IDENTITY: 'homerslab-v1', PHILOBIBLOS_TRUSTED_PROXY: '10.0.0.1', PHILOBIBLOS_SEALING_KEY: TEST_SEALING_KEY });
+    subscribe(db, 'p_alex', sub(browser(), 'alex'));
+    subscribe(db, 'p_sam', sub(browser(), 'sam'));
+    db.update(t.person).set({ seenAt: new Date().toISOString() }).where(eq(t.person.id, 'p_alex')).run();
+    db.update(t.person).set({ seenAt: new Date(Date.now() - 15 * 86_400_000).toISOString() }).where(eq(t.person.id, 'p_sam')).run();
+    const f = fakeEgress();
+    await notify(db, hl, f.e, 'plan');
+    expect(f.sent.map((x) => x.url)).toEqual([ENDPOINT('alex')]);
+  });
+  it('a role changed or a person removed (standalone): the other admins and the person are told, the kind alone; never the admin who did it', async () => {
+    const db = household();
+    db.insert(t.person).values({ id: 'p_jo', name: 'Jo', role: 'admin', handle: 'jo' }).run();
+    db.insert(t.passkey).values({ id: 'pk_jo', personId: 'p_jo', publicKey: Buffer.from([1]), label: 'jo', createdAt: new Date().toISOString() }).run();
+    const jo = browser(), sam = browser();
+    subscribe(db, 'p_jo', sub(jo, 'jo'));
+    subscribe(db, 'p_sam', sub(sam, 'sam'));
+    subscribe(db, 'p_alex', sub(browser(), 'alex'));
+    const f = fakeEgress();
+    const built = await buildApp(cfg, db, { push: f.e });
+    const r = await built.app.inject({ method: 'PATCH', url: '/api/people/p_sam', headers: { cookie: sessionCookie(db, 'p_alex'), origin: ORIGIN }, payload: { role: 'admin' } });
+    expect(r.statusCode).toBe(200);
+    await new Promise((res) => setTimeout(res, 50));
+    expect(f.sent.map((x) => x.url).sort()).toEqual([ENDPOINT('jo'), ENDPOINT('sam')]);
+    expect(JSON.parse(jo.open(f.sent.find((x) => x.url === ENDPOINT('jo'))!.body))).toEqual({ kind: 'people' });
+    // A name change alone tells no one.
+    f.sent.length = 0;
+    await built.app.inject({ method: 'PATCH', url: '/api/people/p_sam', headers: { cookie: sessionCookie(db, 'p_alex'), origin: ORIGIN }, payload: { name: 'Samantha' } });
+    await new Promise((res) => setTimeout(res, 50));
+    expect(f.sent).toEqual([]);
+    await built.app.close();
   });
 });

@@ -231,7 +231,7 @@ export interface paths {
         };
         get?: never;
         put?: never;
-        /** Admins, standalone: add an adult, an admin or a kid (under HomersLab, people come from HomersLab) */
+        /** Admins, standalone: add an adult, an admin or a kid (under HomersLab, people come from HomersLab). Needs a sign-in in the last 10 minutes (403). The name is one plain line (no control, bidi or invisible characters). */
         post: operations["addPerson"];
         delete?: never;
         options?: never;
@@ -379,10 +379,11 @@ export interface paths {
         get?: never;
         put?: never;
         post?: never;
-        /** Admins, standalone: remove a person with their readings, passkeys and sessions */
+        /** Admins, standalone: remove a person with their readings, passkeys, sessions and shares (their kept files too). The household's orders stay: the removed person's order lines become the remover's, without a why private to them. Needs a sign-in in the last 10 minutes (403); told to the other admins (a `people` push). */
         delete: operations["removePerson"];
         options?: never;
         head?: never;
+        /** Admins, standalone: a person's name, role, handle or birth year. Needs a sign-in in the last 10 minutes (403). A role change is told to the household's other admins and to the person (a `people` push, its kind alone). Becoming a kid removes their passkeys, sessions, devices and share tokens (revoked: becoming an adult again brings none back). */
         patch: operations["editPerson"];
         trace?: never;
     };
@@ -610,7 +611,7 @@ export interface paths {
         };
         get?: never;
         put?: never;
-        /** Admins, standalone: a one-time link (7 days) for an adult's first passkey; the link is in this response only. Needs a sign-in in the last 10 minutes (403 otherwise). People who have a passkey add more themselves (/me/passkeys/invite). */
+        /** Admins, standalone: a one-time link (7 days) for an adult's first passkey, ever; the link is in this response only. Needs a sign-in in the last 10 minutes (403 otherwise). People who have a passkey add more themselves (/me/passkeys/invite); someone who ever had one (a kid since, say) gets no invite again (409): `philobiblos recover <handle>` on the server. */
         post: operations["invitePerson"];
         delete?: never;
         options?: never;
@@ -979,6 +980,23 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/ideas/renames": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** The rename log of the shared vocabulary, newest first (at most 200): which idea, from what name to what, who renamed it and when. A rename is one plain line (no control, bidi or invisible characters). */
+        get: operations["listRenames"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/ideas/merges/{mergeId}/undo": {
         parameters: {
             query?: never;
@@ -1173,7 +1191,7 @@ export interface paths {
         /** Your own devices that get notifications (the endpoint is never answered) */
         get: operations["listPushSubscriptions"];
         put?: never;
-        /** This browser's subscription (PushSubscription.toJSON()), for you: https at a browser's push service, a P-256 key and a 16-byte secret; at most 10 a person (409); the same endpoint moves to you; 10 saves in 10 minutes */
+        /** This browser's subscription (PushSubscription.toJSON()), for you: https at a browser's push service, a P-256 key and a 16-byte secret; at most 10 a person (409); your own endpoint saved again is replaced; one another person saved stays theirs (409: they turn notifications off on that device first); 10 saves in 10 minutes */
         post: operations["addPushSubscription"];
         delete?: never;
         options?: never;
@@ -5319,6 +5337,37 @@ export interface operations {
             403: components["responses"]["Forbidden"];
         };
     };
+    listRenames: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description OK */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": {
+                        id: string;
+                        idea: {
+                            id: string;
+                        };
+                        from: string;
+                        to: string;
+                        renamedBy: string | null;
+                        renamedAt: string;
+                    }[];
+                };
+            };
+            401: components["responses"]["Unauthorized"];
+            403: components["responses"]["Forbidden"];
+        };
+    };
     undoMerge: {
         parameters: {
             query?: never;
@@ -5867,7 +5916,7 @@ export interface operations {
             };
             401: components["responses"]["Unauthorized"];
             403: components["responses"]["Forbidden"];
-            /** @description At most 10 devices a person */
+            /** @description At most 10 devices a person, or the device gets another person's notifications */
             409: {
                 headers: {
                     [name: string]: unknown;

@@ -100,7 +100,7 @@ paths:
     post:
       tags: [household]
       operationId: addPerson
-      summary: 'Admins, standalone: add an adult, an admin or a kid (under HomersLab, people come from HomersLab)'
+      summary: 'Admins, standalone: add an adult, an admin or a kid (under HomersLab, people come from HomersLab). Needs a sign-in in the last 10 minutes (403). The name is one plain line (no control, bidi or invisible characters).'
       requestBody: { required: true, content: { application/json: { schema: { $ref: '#/components/schemas/PersonInput' } } } }
       responses: { '401': { $ref: '#/components/responses/Unauthorized' }, '403': { $ref: '#/components/responses/Forbidden' }, '201': { description: Created, content: { application/json: { schema: { $ref: '#/components/schemas/Person' } } } }, '400': { description: Bad request, content: { application/json: { schema: { $ref: '#/components/schemas/Error' } } } }, '409': { description: 'The handle is taken, or the household is managed by HomersLab', content: { application/json: { schema: { $ref: '#/components/schemas/Error' } } } } }
   /people/waiting:
@@ -172,12 +172,13 @@ paths:
     patch:
       tags: [household]
       operationId: editPerson
+      summary: 'Admins, standalone: a person''s name, role, handle or birth year. Needs a sign-in in the last 10 minutes (403). A role change is told to the household''s other admins and to the person (a `people` push, its kind alone). Becoming a kid removes their passkeys, sessions, devices and share tokens (revoked: becoming an adult again brings none back).'
       requestBody: { required: true, content: { application/json: { schema: { $ref: '#/components/schemas/PersonPatch' } } } }
       responses: { '401': { $ref: '#/components/responses/Unauthorized' }, '403': { $ref: '#/components/responses/Forbidden' }, '200': { description: OK, content: { application/json: { schema: { $ref: '#/components/schemas/Person' } } } }, '400': { description: Bad request, content: { application/json: { schema: { $ref: '#/components/schemas/Error' } } } }, '404': { description: No such person, content: { application/json: { schema: { $ref: '#/components/schemas/Error' } } } }, '409': { description: 'The last admin cannot stop being one; the handle is taken; or managed by HomersLab', content: { application/json: { schema: { $ref: '#/components/schemas/Error' } } } } }
     delete:
       tags: [household]
       operationId: removePerson
-      summary: 'Admins, standalone: remove a person with their readings, passkeys and sessions'
+      summary: 'Admins, standalone: remove a person with their readings, passkeys, sessions and shares (their kept files too). The household''s orders stay: the removed person''s order lines become the remover''s, without a why private to them. Needs a sign-in in the last 10 minutes (403); told to the other admins (a `people` push).'
       responses: { '401': { $ref: '#/components/responses/Unauthorized' }, '403': { $ref: '#/components/responses/Forbidden' }, '204': { description: Removed }, '404': { description: No such person, content: { application/json: { schema: { $ref: '#/components/schemas/Error' } } } }, '409': { description: 'Not yourself, not the last admin; or managed by HomersLab', content: { application/json: { schema: { $ref: '#/components/schemas/Error' } } } } }
   /people/{personId}/first-visit:
     parameters: [{ name: personId, in: path, required: true, schema: { type: string } }]
@@ -277,7 +278,7 @@ paths:
     post:
       tags: [household]
       operationId: invitePerson
-      summary: 'Admins, standalone: a one-time link (7 days) for an adult''s first passkey; the link is in this response only. Needs a sign-in in the last 10 minutes (403 otherwise). People who have a passkey add more themselves (/me/passkeys/invite).'
+      summary: 'Admins, standalone: a one-time link (7 days) for an adult''s first passkey, ever; the link is in this response only. Needs a sign-in in the last 10 minutes (403 otherwise). People who have a passkey add more themselves (/me/passkeys/invite); someone who ever had one (a kid since, say) gets no invite again (409): `philobiblos recover <handle>` on the server.'
       responses: { '401': { $ref: '#/components/responses/Unauthorized' }, '403': { $ref: '#/components/responses/Forbidden' }, '201': { description: Created, content: { application/json: { schema: { type: object, required: [url, expiresAt], properties: { url: { type: string }, expiresAt: { type: string } } } } } }, '404': { description: No such person, content: { application/json: { schema: { $ref: '#/components/schemas/Error' } } } }, '409': { description: 'Kids never sign in; the person already has a passkey; or managed by HomersLab', content: { application/json: { schema: { $ref: '#/components/schemas/Error' } } } } }
   /me/passkeys:
     get: { tags: [auth], operationId: myPasskeys, responses: { '404': { description: 'Not under HomersLab (Homeward holds the passkeys)', content: { application/json: { schema: { $ref: '#/components/schemas/Error' } } } }, '401': { $ref: '#/components/responses/Unauthorized' }, '403': { $ref: '#/components/responses/Forbidden' }, '200': { description: OK, content: { application/json: { schema: { type: array, items: { $ref: '#/components/schemas/Passkey' } } } } } } }
@@ -418,6 +419,12 @@ paths:
       operationId: listMerges
       summary: 'The merge log, newest first: which idea went into which, who merged it and when, and whether it was undone'
       responses: { '401': { $ref: '#/components/responses/Unauthorized' }, '403': { $ref: '#/components/responses/Forbidden' }, '200': { description: OK, content: { application/json: { schema: { type: array, items: { type: object, required: [id, idea, into, mergedBy, mergedAt, undone], properties: { id: {type: string}, idea: { $ref: '#/components/schemas/IdeaRef' }, into: { $ref: '#/components/schemas/IdeaRef' }, mergedBy: { type: [string, 'null'] }, mergedAt: {type: string}, undone: {type: boolean} } } } } } } }
+  /ideas/renames:
+    get:
+      tags: [brain]
+      operationId: listRenames
+      summary: 'The rename log of the shared vocabulary, newest first (at most 200): which idea, from what name to what, who renamed it and when. A rename is one plain line (no control, bidi or invisible characters).'
+      responses: { '401': { $ref: '#/components/responses/Unauthorized' }, '403': { $ref: '#/components/responses/Forbidden' }, '200': { description: OK, content: { application/json: { schema: { type: array, items: { type: object, required: [id, idea, from, to, renamedBy, renamedAt], properties: { id: {type: string}, idea: { type: object, required: [id], properties: { id: { type: string } } }, from: {type: string}, to: {type: string}, renamedBy: { type: [string, 'null'] }, renamedAt: {type: string} } } } } } } }
   /ideas/merges/{mergeId}/undo:
     parameters: [{ name: mergeId, in: path, required: true, schema: {type: string} }]
     post:
@@ -493,9 +500,9 @@ paths:
     post:
       tags: [settings]
       operationId: addPushSubscription
-      summary: 'This browser''s subscription (PushSubscription.toJSON()), for you: https at a browser''s push service, a P-256 key and a 16-byte secret; at most 10 a person (409); the same endpoint moves to you; 10 saves in 10 minutes'
+      summary: 'This browser''s subscription (PushSubscription.toJSON()), for you: https at a browser''s push service, a P-256 key and a 16-byte secret; at most 10 a person (409); your own endpoint saved again is replaced; one another person saved stays theirs (409: they turn notifications off on that device first); 10 saves in 10 minutes'
       requestBody: { required: true, content: { application/json: { schema: { type: object, required: [endpoint, keys], additionalProperties: false, properties: { endpoint: { type: string, maxLength: 1024 }, expirationTime: { type: [number, 'null'] }, keys: { type: object, required: [p256dh, auth], additionalProperties: false, properties: { p256dh: { type: string }, auth: { type: string } } } } } } } }
-      responses: { '401': { $ref: '#/components/responses/Unauthorized' }, '403': { $ref: '#/components/responses/Forbidden' }, '400': { description: Bad request, content: { application/json: { schema: { $ref: '#/components/schemas/Error' } } } }, '409': { description: 'At most 10 devices a person', content: { application/json: { schema: { $ref: '#/components/schemas/Error' } } } }, '429': { description: Too many saves, content: { application/json: { schema: { $ref: '#/components/schemas/Error' } } } }, '503': { description: 'No usable sealing key', content: { application/json: { schema: { $ref: '#/components/schemas/Error' } } } }, '201': { description: Saved, content: { application/json: { schema: { type: object, required: [id], properties: { id: { type: string } } } } } } }
+      responses: { '401': { $ref: '#/components/responses/Unauthorized' }, '403': { $ref: '#/components/responses/Forbidden' }, '400': { description: Bad request, content: { application/json: { schema: { $ref: '#/components/schemas/Error' } } } }, '409': { description: 'At most 10 devices a person, or the device gets another person''s notifications', content: { application/json: { schema: { $ref: '#/components/schemas/Error' } } } }, '429': { description: Too many saves, content: { application/json: { schema: { $ref: '#/components/schemas/Error' } } } }, '503': { description: 'No usable sealing key', content: { application/json: { schema: { $ref: '#/components/schemas/Error' } } } }, '201': { description: Saved, content: { application/json: { schema: { type: object, required: [id], properties: { id: { type: string } } } } } } }
   /push/subscriptions/{id}:
     delete: { tags: [settings], operationId: removePushSubscription, parameters: [{ name: id, in: path, required: true, schema: {type: string} }], responses: { '401': { $ref: '#/components/responses/Unauthorized' }, '403': { $ref: '#/components/responses/Forbidden' }, '404': { description: 'Not one of yours', content: { application/json: { schema: { $ref: '#/components/schemas/Error' } } } }, '204': { description: Removed } } }
   /push/test:

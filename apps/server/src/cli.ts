@@ -1,5 +1,5 @@
-// `philobiblos recover <admin handle>` (ADR 0010): when an admin has lost every passkey, the person who runs Philobiblos's
-// container writes a one-time link (24 hours) for that admin to enrol a new one. The link goes into
+// `philobiblos recover <handle>` (ADR 0010): when an admin, or an adult who once signed in, has lost every passkey, the
+// person who runs Philobiblos's container writes a one-time link (24 hours) for them to enrol a new one. The link goes into
 // PHILOBIBLOS_DATA_DIR/setup-link.txt (0600), never to the terminal or a log.
 // `philobiblos media-check [jobs]`: hands the media worker a tiny made-up image (that many times) and says whether it came
 // back re-encoded (ADR 0009). `philobiblos media-check video < file.mp4`: hands it a video from stdin and says how many frames
@@ -35,7 +35,7 @@ if (cmd === 'media-check' && handle === 'video' && !rest.length) {
     process.exit(0);
   })().catch((e) => { console.error(e instanceof MediaUnavailable ? e.message : 'media worker: failed'); process.exit(1); });
 } else if (cmd !== 'recover' || !handle || rest.length) {
-  console.error('usage: philobiblos recover <admin handle> | philobiblos media-check [jobs] | philobiblos media-check video < file');
+  console.error('usage: philobiblos recover <handle> | philobiblos media-check [jobs] | philobiblos media-check video < file');
   process.exit(2);
 } else try {
   const cfg = loadConfig();

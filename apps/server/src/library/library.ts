@@ -63,7 +63,8 @@ export function getLibrary(db: Db, viewerId: string, personId: string): S['Libra
   const ids = [...new Set([...owned, ...readings.keys()])];
   const books = ids.length ? db.select().from(t.book).where(inArray(t.book.id, ids)).all() : [];
 
-  const ideas = ideasOf(db, ids);
+  // Book ideas private to someone else (an import's or the AI's, even once that person confirmed them) never show here.
+  const ideas = ideasOf(db, ids, { as: viewerId });
   // A kids' book has one or two themes (spec §3); it counts under each.
   const themes = new Map<string, string[]>();
   if (ids.length && p.role === 'kid') {

@@ -34,7 +34,7 @@ import { SHARE_BYTES, SHARE_UPLOADS, ShareProcessor } from './shares/shares';
 import type { runMediaJob } from './media/client';
 import { AiJobs, type AiJobOptions } from './ai/jobs';
 import { pushRoutes } from './routes/push';
-import { joinNotifier, pushClient } from './push/push';
+import { joinNotifier, peopleNotifier, pushClient } from './push/push';
 import { initHousehold } from './jobs/schedule';
 import { initCurrency } from './household/money';
 import { loadConnectors, type Registry } from './connectors/load';
@@ -149,7 +149,7 @@ export async function buildApp(cfg: Config, db: Db, opts: AppOptions = {}): Prom
     const joined = joinNotifier(db, cfg, push);
     api.addHook('onRequest', authHook(cfg, db, { joined }));
     await authRoutes(api, cfg, db, webauthn, challenges, joined);
-    await peopleRoutes(api, cfg, db);
+    await peopleRoutes(api, cfg, db, peopleNotifier(db, cfg, push));
     await joinRoutes(api, cfg, db, webauthn, challenges, { joined, floorMs: opts.joinFloorMs, surroundings: opts.surroundings ?? readSurroundings(), linkKeys: opts.joinLinkKeys, mail: codeMail(cfg, opts.sendCode) });
     await libraryRoutes(api, cfg, db, connectors);
     await backlogRoutes(api, cfg, db);

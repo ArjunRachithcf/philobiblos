@@ -86,6 +86,9 @@ export async function authRoutes(app: FastifyInstance, cfg: Config, db: Db, weba
         .where(and(eq(t.invite.id, pending.inviteId!), isNull(t.invite.usedAt), gt(t.invite.expiresAt, now))).get();
       if (!invite || !useInvite(tx as unknown as Db, invite.id, at)) return;
       if (invite.kind === 'setup') {
+        // Only while no admin can sign in, checked here in the enrolment's transaction: a setup link is never a second
+        // way in once the household has its admin (a link file left behind, or read by someone, enrols no one).
+        if (!setupNeeded(tx as unknown as Db)) return;
         // The first admin: an admin of the household with this name and no passkey yet (an imported household),
         // or a new one.
         const name = pending.name ?? 'Admin';
@@ -96,13 +99,19 @@ export async function authRoutes(app: FastifyInstance, cfg: Config, db: Db, weba
       } else {
         personId = invite.personId;
         recovery = invite.kind === 'recovery';
-        // An admin's invite is for someone's first passkey only: after that, only they add more.
-        if (invite.kind === 'admin' && personId && tx.select({ id: t.passkey.id }).from(t.passkey).where(eq(t.passkey.personId, personId)).get()) {
+        // Kids never sign in: someone made a kid since the link was opened enrols no passkey.
+        const target = personId ? tx.select({ role: t.person.role, state: t.person.state }).from(t.person).where(eq(t.person.id, personId)).get() : undefined;
+        if (!target || target.role === 'kid' || target.state !== 'active') personId = null;
+        // An admin's invite is for someone's first passkey only, ever: after that, only they add more (and once they
+        // had one, even if becoming a kid took it away, only `philobiblos recover` gives them one again).
+        if (invite.kind === 'admin' && personId && (tx.select({ id: t.passkey.id }).from(t.passkey).where(eq(t.passkey.personId, personId)).get()
+          || tx.select({ e: t.person.passkeyEnrolled }).from(t.person).where(eq(t.person.id, personId)).get()?.e === 1)) {
           personId = null;
         }
       }
       if (!personId) return;
       tx.insert(t.passkey).values(passkeyRow(cred, personId, label, now, invite.kind === 'admin' ? invite.createdBy : null)).run();
+      tx.update(t.person).set({ passkeyEnrolled: 1 }).where(eq(t.person.id, personId)).run();
       spendInvites(tx as unknown as Db, personId);
     }); } catch (e) {
       // Two enrolments of one passkey at once: the primary key decides.

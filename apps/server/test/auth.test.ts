@@ -369,7 +369,9 @@ describe('recovery and the link file', () => {
   it('philobiblos recover writes a one-time link for an admin, removed once used; the file survives a restart meanwhile', async () => {
     const hh = household();
     const a = (await buildApp(cfg, hh, { webauthn: fakeWebAuthn() })).app;
-    expect(() => createRecoveryLink(hh, cfg, 'partner')).toThrow(/no admin/);
+    // Never for a kid, or a handle nobody has; an adult who lost their passkeys gets one too (an admin's invite never again).
+    expect(() => createRecoveryLink(hh, cfg, 'kid1')).toThrow(/no admin or adult/);
+    expect(() => createRecoveryLink(hh, cfg, 'nobody')).toThrow(/no admin or adult/);
     const file = createRecoveryLink(hh, cfg, 'alex');
     expect(statSync(file).mode & 0o777).toBe(0o600);
     expect(readFileSync(file, 'utf8')).toMatch(new RegExp(`^${ORIGIN}/enrol#[A-Za-z0-9_-]{43}\\n$`));

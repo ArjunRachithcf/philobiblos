@@ -21,7 +21,8 @@ CREATE TABLE person (
   admitted_link TEXT,                     -- slice 3: the join link whose rules let them in (kept after it goes)
   admitted_by   TEXT,                     -- slice 3: the admin who made that link (kept after they go)
   admitted_domain TEXT,                   -- slice 4a: the mail domain that matched (never the address)
-  first_visit_at TEXT                     -- slice 5: when they finished or skipped their first visit; NULL: it opens for them
+  first_visit_at TEXT,                    -- slice 5: when they finished or skipped their first visit; NULL: it opens for them
+  passkey_enrolled INTEGER NOT NULL DEFAULT 0 -- 1 once they enrolled a passkey, ever (kept when they become a kid): an admin's invite is refused for them
 );
 CREATE UNIQUE INDEX person_handle ON person(handle);
 
@@ -250,6 +251,15 @@ CREATE TABLE idea_merge (                  -- who merged which idea into which, 
   merged_at      TEXT NOT NULL,
   undone_by      TEXT REFERENCES person(id) ON DELETE SET NULL,
   undone_at      TEXT
+);
+
+CREATE TABLE idea_rename (                 -- who renamed which idea of the shared vocabulary, from what to what, and when
+  id          TEXT PRIMARY KEY NOT NULL,
+  idea_id     TEXT NOT NULL REFERENCES idea(id),
+  from_name   TEXT NOT NULL,
+  to_name     TEXT NOT NULL,
+  renamed_by  TEXT REFERENCES person(id) ON DELETE SET NULL,
+  renamed_at  TEXT NOT NULL
 );
 
 CREATE TABLE book_link (                   -- candidate builds on a book (the "↳" links), with a reason

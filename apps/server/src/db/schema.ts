@@ -31,6 +31,9 @@ export const person = sqliteTable('person', {
   // When they finished or skipped their first visit (ADR 0011, philobiblos#34 slice 5); null: it opens for them. People
   // from before it, and an imported household, have had theirs.
   firstVisitAt: text('first_visit_at'),
+  // 1 once they enrolled a passkey, ever: kept when they become a kid (which removes the passkeys), so an admin's invite,
+  // which is for a first passkey only, is refused for them for good (recovery: `philobiblos recover` on the server).
+  passkeyEnrolled: integer('passkey_enrolled').notNull().default(0),
 }, (t) => [
   check('person_role', sql`${t.role} IN ('admin','adult','kid')`), uniqueIndex('person_handle').on(t.handle),
   check('person_state', sql`${t.state} IN ('waiting','active') AND (${t.state} = 'active' OR (${t.role} = 'adult' AND ${t.handle} IS NULL))`),
@@ -318,6 +321,16 @@ export const ideaMerge = sqliteTable('idea_merge', {
   mergedAt: text('merged_at').notNull(),
   undoneBy: text('undone_by').references(() => person.id, { onDelete: 'set null' }),
   undoneAt: text('undone_at'),
+});
+
+// Renames of the shared vocabulary's ideas (gate fixes): who, when, from what to what, as merges are logged.
+export const ideaRename = sqliteTable('idea_rename', {
+  id: text('id').primaryKey(),
+  ideaId: text('idea_id').notNull().references(() => idea.id),
+  fromName: text('from_name').notNull(),
+  toName: text('to_name').notNull(),
+  renamedBy: text('renamed_by').references(() => person.id, { onDelete: 'set null' }),
+  renamedAt: text('renamed_at').notNull(),
 });
 
 export const bookLink = sqliteTable('book_link', {
