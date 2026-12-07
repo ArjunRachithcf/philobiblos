@@ -8,6 +8,7 @@
 import { createRecoveryLink } from './auth/invites';
 import { loadConfig } from './config';
 import { openDb } from './db/open';
+import { mediaCheckBusy } from './media/check-busy';
 import { MediaUnavailable, noHoldAtStart, runMediaJob } from './media/client';
 import { recordChange } from './household/changes';
 import { household } from './household/people';
@@ -17,8 +18,14 @@ import { notify, pushClient } from './push/push';
 const PNG = Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAIAAACQd1PeAAAADElEQVR4nGNgYGAAAAAEAAH2FzhVAAAAAElFTkSuQmCC', 'base64');
 
 const [cmd, handle, ...rest] = process.argv.slice(2);
-// media-check hands over only its own input, nothing of a person's: no wait for a job of before its start.
-if (cmd === 'media-check') noHoldAtStart();
+// media-check hands over only its own input, nothing of a person's: no wait for a job of before its start. It is outside
+// the server's hold, so it refuses while a job of the server's may still be running (gate round 5, media/check-busy.ts).
+if (cmd === 'media-check') {
+  noHoldAtStart();
+  const workDir = loadConfig().workDir;
+  const busy = workDir ? mediaCheckBusy(workDir) : null;
+  if (busy) { console.error(busy); process.exit(3); }
+}
 if (cmd === 'media-check' && handle === 'video' && !rest.length) {
   (async () => {
     const chunks: Buffer[] = [];

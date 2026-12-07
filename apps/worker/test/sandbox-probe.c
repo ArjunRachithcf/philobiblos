@@ -3,6 +3,7 @@
 #include <errno.h>
 #include <fcntl.h>
 #include <sched.h>
+#include <sys/prctl.h>
 #include <sys/ioctl.h>
 #include <sys/ipc.h>
 #include <sys/wait.h>
@@ -51,5 +52,14 @@ int main(void) {
   if (f == 0) _exit(0);
   if (f > 0) waitpid(f, 0, 0);
   report("fork", f);
+  /* Round 5: no stop signal to anyone (refused before it is sent: the parent is never stopped), no renaming. */
+  report("stop_parent", kill(getppid(), SIGSTOP));
+  report("tstp_parent", kill(getppid(), SIGTSTP));
+  report("ttin_self", syscall(SYS_tkill, syscall(SYS_gettid), SIGTTIN));
+  report("ttou_self", syscall(SYS_tgkill, getpid(), syscall(SYS_gettid), SIGTTOU));
+  report("set_name", prctl(PR_SET_NAME, "stash", 0, 0, 0));
+  report("set_mm", prctl(PR_SET_MM, PR_SET_MM_ARG_START, 0, 0, 0));
+  char name[17] = { 0 };
+  report("get_name", prctl(PR_GET_NAME, name, 0, 0, 0));
   return 0;
 }

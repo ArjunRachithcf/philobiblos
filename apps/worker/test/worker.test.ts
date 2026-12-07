@@ -13,7 +13,7 @@ import { HOLD_MARGIN_MS, JOB_START_MAX_AGE_MS, MEDIA_LIMITS, SERVER_WAIT_MS, cla
 // The server's marker check, run on the worker's real output (the server's tests never load sharp).
 import { cleanJpeg } from '../../server/src/media/client';
 import { LOADERS, loadSharp } from '../src/jobs';
-import { assertOwnUser, heartbeat, onlyMe, othersOfMyUser, userProblem, recover, runChild, runPending, sandboxProblem, signalProblem, sweep, ZOMBIES_MAX, type WorkerOptions } from '../src/main';
+import { assertOwnUser, heartbeat, onlyMe, othersOfMyUser, pidProblem, userProblem, recover, runChild, runPending, sandboxProblem, signalProblem, sweep, ZOMBIES_MAX, type WorkerOptions } from '../src/main';
 import { AnswerReader, frameAnswer, readAnswer } from '../src/answer';
 import { sniff } from '../src/sniff';
 import { buildSandbox } from './sandbox';
@@ -242,11 +242,12 @@ describe('nothing of a job outlives it', () => {
     expect(await run(false)).toBe(1);
   });
 
-  it('onlyMe kills what outlived a job and says so; it asks for a restart only when one will not end, or zombies pile up', () => {
+  it('onlyMe kills what outlived a job and says so; it asks for a restart only when one will not end, or a zombie is left', () => {
     const sub = spawn(process.execPath, ['-e', 'setInterval(() => {}, 1000)'], { detached: true, stdio: 'ignore' });
     const pid = sub.pid!;
     try {
       expect(onlyMe({ others: () => [], zombies: () => 0 })).toBe(true);
+      expect(onlyMe({ others: () => [], zombies: () => 1 })).toBe(false); // round 5: the first zombie restarts it
       expect(onlyMe({ others: () => (running(pid) ? [pid] : []), zombies: () => 0 })).toBe('killed');
       expect(running(pid)).toBe(false);
       expect(onlyMe({ others: () => [2 ** 22 + 1], zombies: () => 0, waitMs: 100 })).toBe(false); // cannot be killed (no such pid, still listed)
@@ -403,6 +404,14 @@ describe('the job folder', () => {
     // Round 4: SysV IPC and POSIX queues (a stash between one child and the next), a descriptor's owner and CLONE_PARENT
     // (the kernel signalling the worker for the child), clone3 (its flags unreadable): refused; fork and reads still work.
     expect(errno).toMatchObject({ shmget: EPERM, msgget: EPERM, semget: EPERM, mq_open: EPERM, memfd_secret: EPERM, f_setown: EPERM, f_setsig: EPERM, f_setown_ex: EPERM, fiosetown: EPERM, f_getfl: 0, clone_parent: EPERM, clone3: ENOSYS, fork: 0 });
+    // Round 5: no stop signal (a stopped worker would hold every job), no name or memory map as a stash; reading one's name works.
+    expect(errno).toMatchObject({ stop_parent: EPERM, tstp_parent: EPERM, ttin_self: EPERM, ttou_self: EPERM, set_name: EPERM, set_mm: EPERM, get_name: 0 });
+  });
+
+  it('round 5: the worker runs only as its container\'s first process (tests aside)', () => {
+    expect(pidProblem(1, {})).toBeNull();
+    expect(pidProblem(4242, {})).toMatch(/first process/);
+    expect(pidProblem(4242, { PHILOBIBLOS_WORKER_ANY_PID: '1' })).toBeNull();
   });
 
   it('round 3: the worker refuses to run without --disable-sigusr1', () => {

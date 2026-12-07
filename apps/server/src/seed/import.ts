@@ -7,6 +7,8 @@ import { ulid } from 'ulid';
 import type { Db } from '../db/open';
 import * as t from '../db/schema';
 import { suggestHandle } from '../household/people';
+import { knownIdea } from '../knowledge/from-run';
+import { freeNameDup } from '../knowledge/private-ideas';
 import { MAX_THEMES } from '../library/library';
 
 export interface SeedCounts {
@@ -194,11 +196,13 @@ export function importSeed(db: Db, dir: string, now = new Date().toISOString()):
     }
 
     // Ideas: the curated threads first; the categories as a fallback (proposed, below the 0.8 that counts).
+    // The household's ideas only (gate round 5): never one someone's private rows alone use (knownIdea, as a confirmation
+    // and an import do), and a name such an idea holds is kept apart by name_dup.
     const ideaId = (name: string): string => {
-      const existing = tx.select().from(t.idea).where(eq(t.idea.name, name)).get();
-      if (existing) return existing.id;
+      const existing = knownIdea(tx as unknown as Db, name);
+      if (existing) return existing;
       const id = ulid();
-      tx.insert(t.idea).values({ id, name }).run();
+      tx.insert(t.idea).values({ id, name, nameDup: freeNameDup(tx as unknown as Db, name) }).run();
       c.ideas++;
       return id;
     };

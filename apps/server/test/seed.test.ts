@@ -77,3 +77,20 @@ describe('helpers', () => {
     expect(norm('Okafor, M: Value Beyond Price (Paperback)')).toBe('valuebeyondprice');
   });
 });
+
+describe('gate round 5: the seed never joins an idea only someone\'s private rows use', () => {
+  it('a hidden idea of a seed idea\'s name keeps its rows to itself; the seed makes the household its own', () => {
+    const names = openDb(':memory:');
+    importSeed(names, sample, NOW);
+    const seedIdea = names.select().from(t.idea).all()[0]!.name;
+    const db = openDb(':memory:');
+    db.insert(t.person).values({ id: 'p_priv', name: 'Priv', role: 'adult', handle: 'priv-gate5' }).run();
+    db.insert(t.book).values({ id: 'b_priv', title: 'Private Book', authorsJson: '[]', audience: 'adult', normKey: 'privatebook', createdAt: NOW }).run();
+    db.insert(t.idea).values({ id: 'i_hidden', name: seedIdea }).run();
+    db.insert(t.bookIdea).values({ bookId: 'b_priv', ideaId: 'i_hidden', layer: 'core', confidence: 0.9, state: 'confirmed', privateTo: 'p_priv' }).run();
+    importSeed(db, sample, NOW);
+    expect(db.select().from(t.bookIdea).where(eq(t.bookIdea.ideaId, 'i_hidden')).all().map((r) => r.bookId)).toEqual(['b_priv']);
+    const same = db.select().from(t.idea).where(eq(t.idea.name, seedIdea)).all();
+    expect(same.map((i) => i.nameDup).sort()).toEqual([0, 1]);
+  });
+});

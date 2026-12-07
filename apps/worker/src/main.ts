@@ -263,7 +263,9 @@ export function othersOfMyUser(uid = process.getuid?.(), self = process.pid): nu
 export function onlyMe(o: { others?: () => number[]; zombies?: () => number; waitMs?: number } = {}): boolean | 'killed' {
   const others = o.others ?? (() => othersOfMyUser());
   const found = others();
-  if (!found.length) return true;
+  // A zombie of this user is one Node, the container's first process, will never reap: what a child left behind (its
+  // name, its exit code) for the next one to read. The first one restarts the worker (round 5).
+  if (!found.length) return (o.zombies ?? zombiesOfMyUser)() >= ZOMBIES_MAX ? (console.error('media worker: a process of a job was left unreaped; restarting'), false) : true;
   for (const pid of found) { try { process.kill(pid, 'SIGKILL'); } catch { /* gone */ } }
   // SIGKILL cannot be caught; give the kernel a moment to end them (a killed process shows as a zombie, never counted).
   const until = Date.now() + (o.waitMs ?? 2_000);
@@ -273,8 +275,8 @@ export function onlyMe(o: { others?: () => number[]; zombies?: () => number; wai
     Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 50);
     left = others();
   }
-  // Node as the container's first process never reaps what it did not start: past a few zombies, a restart clears them
-  // before they use up the container's 64 processes.
+  // Node as the container's first process never reaps what it did not start: a restart clears them (round 5: at the
+  // first, since a zombie's name and exit code can carry something to the next child).
   const zombies = (o.zombies ?? zombiesOfMyUser)();
   if (left.length || zombies >= ZOMBIES_MAX) {
     console.error(`media worker: ${found.length} process(es) outlived a job; ${left.length ? `${left.length} would not end` : `${zombies} left unreaped`}; restarting`);
@@ -284,8 +286,8 @@ export function onlyMe(o: { others?: () => number[]; zombies?: () => number; wai
   return 'killed';
 }
 
-/** Zombies of this user past which the worker restarts (pids_limit 64). */
-export const ZOMBIES_MAX = 16;
+/** Zombies of this user at which the worker restarts: the first (round 5). */
+export const ZOMBIES_MAX = 1;
 function zombiesOfMyUser(uid = process.getuid?.()): number {
   let n = 0;
   for (const d of readdirSync('/proc')) {
@@ -319,7 +321,19 @@ export function signalProblem(execArgv: readonly string[] = process.execArgv, no
   return 'the media worker must run as node --disable-sigusr1 (a job could otherwise open its inspector with a signal)';
 }
 
+/**
+ * The worker's main process must be the container's first (round 5): any other process of its user could otherwise be
+ * its parent's equal, and a child that stopped it (SIGSTOP) would hold every later job; as PID 1 it takes no signal it
+ * has no handler for, SIGSTOP and SIGKILL from inside included. `PHILOBIBLOS_WORKER_ANY_PID=1` is for tests only.
+ */
+export function pidProblem(pid = process.pid, env: Record<string, string | undefined> = process.env): string | null {
+  if (pid === 1 || env.PHILOBIBLOS_WORKER_ANY_PID === '1') return null;
+  return `the media worker must be its container's first process (it is ${pid}): run it without an init (no --init, no init: true)`;
+}
+
 async function loop(root: string) {
+  const pidp = pidProblem();
+  if (pidp) { console.error(pidp); process.exit(1); }
   const sig = signalProblem();
   if (sig) { console.error(sig); process.exit(1); }
   try { assertOwnUser(root); } catch (e) { console.error((e as Error).message); process.exit(1); }

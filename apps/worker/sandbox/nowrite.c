@@ -19,7 +19,10 @@
  * the filter cannot read, answers ENOSYS), and nothing is kept between one child and the next outside a file (SysV
  * shared memory, message queues and semaphores, POSIX message queues, memfd_secret). This filter is a second layer for
  * SIGUSR1: what holds is every Node of the image running with --disable-sigusr1 (the worker main refuses to start
- * without it). Other signals stay possible (the filter cannot tell the child's own processes from the worker's, which
+ * without it). Round 5: SIGSTOP, SIGTSTP, SIGTTIN and SIGTTOU are refused as SIGUSR1 is (a stopped worker would hold
+ * every later job; the worker also runs as its container's first process, which no stop signal reaches from inside),
+ * and prctl PR_SET_NAME and PR_SET_MM (a process's name, its memory map's fields: read by the next child in /proc).
+ * Other signals stay possible (the filter cannot tell the child's own processes from the worker's, which
  * has the same user): at worst the worker dies and Docker restarts it. Writing to descriptors the child already holds (its stderr pipe, its answer
  * pipe) still works: those are not files in the job folder. A syscall of another ABI (x32, a foreign arch) kills the
  * process.
@@ -53,7 +56,6 @@
 #define WRITE_FLAGS (O_WRONLY | O_RDWR | O_CREAT | O_TRUNC | O_APPEND)
 /* The highest syscall number this filter was written against (Linux 6.17: file_setattr); above it, ENOSYS. */
 #define NR_KNOWN_MAX 469
-#define SIGUSR1_NR 10
 #define NR offsetof(struct seccomp_data, nr)
 #define ARG_LO(i) offsetof(struct seccomp_data, args[i])
 #define DENY_NR(n) BPF_JUMP(BPF_JMP | BPF_JEQ | BPF_K, (n), 0, 1), BPF_STMT(BPF_RET | BPF_K, SECCOMP_RET_ERRNO | EPERM)
@@ -69,6 +71,18 @@
   BPF_JUMP(BPF_JMP | BPF_JEQ | BPF_K, (n), 0, 4), \
   BPF_STMT(BPF_LD | BPF_W | BPF_ABS, ARG_LO(i)), \
   BPF_JUMP(BPF_JMP | BPF_JEQ | BPF_K, (v), 1, 0), \
+  BPF_STMT(BPF_RET | BPF_K, SECCOMP_RET_ERRNO | EPERM), \
+  BPF_STMT(BPF_LD | BPF_W | BPF_ABS, NR)
+/* A signal call refused when its signal (argument i) is SIGUSR1, SIGSTOP, SIGTSTP, SIGTTIN or SIGTTOU (round 5: a
+ * stopped worker main would hold every later job); the number is reloaded after. */
+#define DENY_SIGS(n, i) \
+  BPF_JUMP(BPF_JMP | BPF_JEQ | BPF_K, (n), 0, 8), \
+  BPF_STMT(BPF_LD | BPF_W | BPF_ABS, ARG_LO(i)), \
+  BPF_JUMP(BPF_JMP | BPF_JEQ | BPF_K, 10 /* SIGUSR1 */, 4, 0), \
+  BPF_JUMP(BPF_JMP | BPF_JEQ | BPF_K, 19 /* SIGSTOP */, 3, 0), \
+  BPF_JUMP(BPF_JMP | BPF_JEQ | BPF_K, 20 /* SIGTSTP */, 2, 0), \
+  BPF_JUMP(BPF_JMP | BPF_JEQ | BPF_K, 21 /* SIGTTIN */, 1, 0), \
+  BPF_JUMP(BPF_JMP | BPF_JEQ | BPF_K, 22 /* SIGTTOU */, 0, 1), \
   BPF_STMT(BPF_RET | BPF_K, SECCOMP_RET_ERRNO | EPERM), \
   BPF_STMT(BPF_LD | BPF_W | BPF_ABS, NR)
 /* A call refused when argument i (its low 32 bits) has any bit of `mask`; the number is reloaded after. */
@@ -121,9 +135,10 @@ int main(int argc, char **argv) {
     BPF_JUMP(BPF_JMP | BPF_JGT | BPF_K, NR_KNOWN_MAX, 0, 1),
     BPF_STMT(BPF_RET | BPF_K, SECCOMP_RET_ERRNO | ENOSYS),
     DENY_ARG_NE(__NR_socket, 0, AF_UNIX), DENY_ARG_NE(__NR_socketpair, 0, AF_UNIX),
-    DENY_ARG_EQ(__NR_kill, 1, SIGUSR1_NR), DENY_ARG_EQ(__NR_tkill, 1, SIGUSR1_NR), DENY_ARG_EQ(__NR_tgkill, 2, SIGUSR1_NR),
-    DENY_ARG_EQ(__NR_rt_sigqueueinfo, 1, SIGUSR1_NR), DENY_ARG_EQ(__NR_rt_tgsigqueueinfo, 2, SIGUSR1_NR),
-    DENY_ARG_EQ(424 /* pidfd_send_signal */, 1, SIGUSR1_NR),
+    DENY_SIGS(__NR_kill, 1), DENY_SIGS(__NR_tkill, 1), DENY_SIGS(__NR_tgkill, 2),
+    DENY_SIGS(__NR_rt_sigqueueinfo, 1), DENY_SIGS(__NR_rt_tgsigqueueinfo, 2), DENY_SIGS(424 /* pidfd_send_signal */, 1),
+    /* Round 5: no process renamed, and no memory map rewritten, as a place to leave something for the next child. */
+    DENY_ARG_EQ(__NR_prctl, 0, 15 /* PR_SET_NAME */), DENY_ARG_EQ(__NR_prctl, 0, 35 /* PR_SET_MM */),
     /* Round 4: no signal sent on another's behalf. A descriptor's owner (fcntl F_SETOWN, F_SETOWN_EX, F_SETSIG; ioctl
      * FIOSETOWN, SIOCSPGRP) would have the kernel signal the worker's main process (SIGIO, or SIGUSR1 by F_SETSIG), and
      * clone with CLONE_PARENT makes a process whose exit signal (any, SIGUSR1 too) goes to the child's parent, the worker
