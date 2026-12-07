@@ -8,7 +8,7 @@
 import { spawn, spawnSync } from 'node:child_process';
 import { closeSync, constants, fstatSync, lstatSync, openSync, readFileSync, readdirSync, rmSync } from 'node:fs';
 import { fileURLToPath } from 'node:url';
-import { JOB_ID, MEDIA_KINDS, clampLimits, dirs, paths, serverWaitMs, writeAtomic, type MediaKind, type MediaResult } from '@philobiblos/contracts/media';
+import { JOB_ID, JOB_START_MAX_AGE_MS, MEDIA_KINDS, clampLimits, dirs, paths, serverWaitMs, writeAtomic, type MediaKind, type MediaResult } from '@philobiblos/contracts/media';
 import { resolveEnv } from '@philobiblos/contracts/env';
 import { AnswerReader, type ChildAnswer } from './answer';
 
@@ -23,11 +23,13 @@ export interface WorkerOptions {
   kinds?: readonly string[];
   now?: () => number;
   /**
-   * After each job, before its result: false if something of that job outlived it (main() passes `onlyMe`). The
-   * result then says 'failed' and the worker exits, so Docker restarts the container and its PID namespace goes too.
-   * `data`: what the child answered (its tests' children answer their pids).
+   * After each job, before its result: true when nothing of that job outlived it (main() passes `onlyMe`); 'killed'
+   * when something did and is gone now (the result says 'failed', the worker goes on: round 4, an exit and Docker's
+   * restart back-off made the next job start late); false when it could not be ended (the result says 'failed' and the
+   * worker exits, so Docker restarts the container and its PID namespace goes too). `data`: what the child answered
+   * (its tests' children answer their pids).
    */
-  clean?: (data?: Buffer) => boolean;
+  clean?: (data?: Buffer) => boolean | 'killed';
   exit?: () => never;
   /** nowrite (apps/worker/sandbox): the child runs under it, never able to write a file. main() requires it. */
   sandbox?: string;
@@ -141,12 +143,15 @@ export async function runPending(o: WorkerOptions): Promise<number> {
     const kind = kinds.includes(job.kind as string) ? (job.kind as MediaKind) : null;
     const created = typeof job.createdAt === 'string' ? Date.parse(job.createdAt) : NaN;
     let a: ChildAnswer;
-    // A job nobody waits for any more (the server gave up) is not run: its input stays unread.
-    if (!(now() - created <= serverWaitMs(kind ?? undefined))) a = { r: { id, ok: false, error: 'timeout' } };
+    // A job nobody waits for any more (the server gave up) is not run: its input stays unread. Nor is one written more
+    // than JOB_START_MAX_AGE_MS ago (gate round 4): started that late, its child could outlive the server's hold and
+    // meet the next owner's input (the worker was restarting, say). The server takes `timeout` and tries again.
+    if (!(now() - created <= Math.min(JOB_START_MAX_AGE_MS, serverWaitMs(kind ?? undefined)))) a = { r: { id, ok: false, error: 'timeout' } };
     else if (!kind) a = { r: { id, ok: false, error: 'not_this_type' } };
     else a = await runChild(o, kind, p.input, id);
     // The child is reaped by now. Something of the job's that outlived it: the job fails, and the worker exits below.
-    const clean = o.clean?.(a.data) ?? true;
+    const left = o.clean?.(a.data) ?? true;
+    const clean = left === true;
     let r = clean ? a.r : { id, ok: false as const, error: 'failed' as const };
     // Only this process writes out/: the output (exactly the bytes the result names), the result, then the done marker.
     const want = bytesOf(r);
@@ -157,7 +162,7 @@ export async function runPending(o: WorkerOptions): Promise<number> {
     if (!r.ok) remove(p.output);
     put(p.result, JSON.stringify(r));
     put(p.done, '');
-    if (!clean) (o.exit ?? (() => process.exit(1)))();
+    if (left === false) (o.exit ?? (() => process.exit(1)))();
   }
   return ran;
 }
@@ -255,11 +260,43 @@ export function othersOfMyUser(uid = process.getuid?.(), self = process.pid): nu
 }
 
 /** True when nothing but the worker runs as its user; otherwise kills what it finds and says so. */
-export function onlyMe(): boolean {
-  const others = othersOfMyUser();
-  for (const pid of others) { try { process.kill(pid, 'SIGKILL'); } catch { /* gone */ } }
-  if (others.length) console.error(`media worker: ${others.length} process(es) outlived a job; restarting`);
-  return others.length === 0;
+export function onlyMe(o: { others?: () => number[]; zombies?: () => number; waitMs?: number } = {}): boolean | 'killed' {
+  const others = o.others ?? (() => othersOfMyUser());
+  const found = others();
+  if (!found.length) return true;
+  for (const pid of found) { try { process.kill(pid, 'SIGKILL'); } catch { /* gone */ } }
+  // SIGKILL cannot be caught; give the kernel a moment to end them (a killed process shows as a zombie, never counted).
+  const until = Date.now() + (o.waitMs ?? 2_000);
+  let left = others();
+  while (left.length && Date.now() < until) {
+    for (const pid of left) { try { process.kill(pid, 'SIGKILL'); } catch { /* gone */ } }
+    Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 50);
+    left = others();
+  }
+  // Node as the container's first process never reaps what it did not start: past a few zombies, a restart clears them
+  // before they use up the container's 64 processes.
+  const zombies = (o.zombies ?? zombiesOfMyUser)();
+  if (left.length || zombies >= ZOMBIES_MAX) {
+    console.error(`media worker: ${found.length} process(es) outlived a job; ${left.length ? `${left.length} would not end` : `${zombies} left unreaped`}; restarting`);
+    return false;
+  }
+  console.error(`media worker: ${found.length} process(es) outlived a job; killed, going on`);
+  return 'killed';
+}
+
+/** Zombies of this user past which the worker restarts (pids_limit 64). */
+export const ZOMBIES_MAX = 16;
+function zombiesOfMyUser(uid = process.getuid?.()): number {
+  let n = 0;
+  for (const d of readdirSync('/proc')) {
+    if (!/^\d+$/.test(d)) continue;
+    try {
+      const status = readFileSync(`/proc/${d}/status`, 'utf8');
+      const ids = /^Uid:\s+(\d+)/m.exec(status);
+      if (/^State:\s+Z/m.test(status) && ids && Number(ids[1]) === uid) n++;
+    } catch { /* gone */ }
+  }
+  return n;
 }
 
 /** Whether nowrite runs and refuses a write: started once at the worker's start, on a name in out/ (fail closed). */
@@ -294,7 +331,7 @@ async function loop(root: string) {
     heartbeat(root);
     // What nobody collected (the server gave up waiting, or stopped).
     if (n % 240 === 0) sweep(root);
-    if (!(await runPending({ root, clean: onlyMe, sandbox }))) await new Promise((r) => setTimeout(r, 250));
+    if (!(await runPending({ root, clean: () => onlyMe(), sandbox }))) await new Promise((r) => setTimeout(r, 250));
   }
 }
 

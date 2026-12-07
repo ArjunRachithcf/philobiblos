@@ -1,7 +1,7 @@
 // The media worker (ADR 0009) against hostile input: every file here is made by the test (nothing real, no binary
 // fixtures). Jobs run as they do in production, each in a child process with its limits; the child is the TypeScript
 // source through tsx.
-import { execFileSync } from 'node:child_process';
+import { execFileSync, spawn } from 'node:child_process';
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, statSync, utimesSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
@@ -9,11 +9,11 @@ import { fileURLToPath } from 'node:url';
 import { crc32, deflateSync } from 'node:zlib';
 import sharp from 'sharp';
 import { beforeAll, describe, expect, it } from 'vitest';
-import { MEDIA_LIMITS, SERVER_WAIT_MS, clampLimits, dirs, paths, prepareDirs, readResult, writeAtomic } from '@philobiblos/contracts/media';
+import { HOLD_MARGIN_MS, JOB_START_MAX_AGE_MS, MEDIA_LIMITS, SERVER_WAIT_MS, clampLimits, dirs, paths, prepareDirs, readResult, writeAtomic } from '@philobiblos/contracts/media';
 // The server's marker check, run on the worker's real output (the server's tests never load sharp).
 import { cleanJpeg } from '../../server/src/media/client';
 import { LOADERS, loadSharp } from '../src/jobs';
-import { assertOwnUser, heartbeat, othersOfMyUser, userProblem, recover, runChild, runPending, sandboxProblem, signalProblem, sweep, type WorkerOptions } from '../src/main';
+import { assertOwnUser, heartbeat, onlyMe, othersOfMyUser, userProblem, recover, runChild, runPending, sandboxProblem, signalProblem, sweep, ZOMBIES_MAX, type WorkerOptions } from '../src/main';
 import { AnswerReader, frameAnswer, readAnswer } from '../src/answer';
 import { sniff } from '../src/sniff';
 import { buildSandbox } from './sandbox';
@@ -223,19 +223,35 @@ describe('nothing of a job outlives it', () => {
     }
   }, 30_000); // twenty children, each a TypeScript start: about 4 s here, more on a busy runner
 
-  it('when one is found, the job fails and the worker exits (Docker restarts it, and its PID namespace with it)', async () => {
-    const id = ID();
-    const p = paths(root, id);
-    writeAtomic(p.input, Buffer.from('x'));
-    writeAtomic(p.job, JSON.stringify({ id, kind: 'test.setsid', createdAt: new Date().toISOString() }));
-    let grandchild = 0;
-    let exited = 0;
+  it('when one is found and killed, the job fails and the worker goes on (round 4); one that will not end: it exits', async () => {
+    const run = async (left: 'killed' | false) => {
+      const id = ID();
+      const p = paths(root, id);
+      writeAtomic(p.input, Buffer.from('x'));
+      writeAtomic(p.job, JSON.stringify({ id, kind: 'test.setsid', createdAt: new Date().toISOString() }));
+      let grandchild = 0;
+      let exited = 0;
+      try {
+        await runPending({ ...o, kinds: ['test.setsid'], clean: (data) => { grandchild = pidsIn(data)[1]!; return running(grandchild) ? left : true; }, exit: (() => { exited++; }) as () => never });
+        expect(grandchild).toBeGreaterThan(0);
+        expect(readResult(root, id, 'image.reencode')).toEqual({ id, ok: false, error: 'failed' });
+        return exited;
+      } finally { kill(grandchild); }
+    };
+    expect(await run('killed')).toBe(0);
+    expect(await run(false)).toBe(1);
+  });
+
+  it('onlyMe kills what outlived a job and says so; it asks for a restart only when one will not end, or zombies pile up', () => {
+    const sub = spawn(process.execPath, ['-e', 'setInterval(() => {}, 1000)'], { detached: true, stdio: 'ignore' });
+    const pid = sub.pid!;
     try {
-      await runPending({ ...o, kinds: ['test.setsid'], clean: (data) => { grandchild = pidsIn(data)[1]!; return !running(grandchild); }, exit: (() => { exited++; }) as () => never });
-      expect(grandchild).toBeGreaterThan(0);
-      expect(exited).toBe(1);
-      expect(readResult(root, id, 'image.reencode')).toEqual({ id, ok: false, error: 'failed' });
-    } finally { kill(grandchild); }
+      expect(onlyMe({ others: () => [], zombies: () => 0 })).toBe(true);
+      expect(onlyMe({ others: () => (running(pid) ? [pid] : []), zombies: () => 0 })).toBe('killed');
+      expect(running(pid)).toBe(false);
+      expect(onlyMe({ others: () => [2 ** 22 + 1], zombies: () => 0, waitMs: 100 })).toBe(false); // cannot be killed (no such pid, still listed)
+      expect(onlyMe({ others: (() => { let n = 1; return () => (n-- > 0 ? [2 ** 22 + 1] : []); })(), zombies: () => ZOMBIES_MAX })).toBe(false);
+    } finally { kill(pid); }
   });
 
   it('the check finds no one when nothing else runs: a clean job keeps the worker going', async () => {
@@ -375,7 +391,7 @@ describe('the job folder', () => {
     expect(existsSync(d.alive)).toBe(true);
   });
 
-  it.skipIf(!sandbox)('round 3: no inspector by signal, no network socket, no keyring, no new or unknown syscall', () => {
+  it.skipIf(!sandbox)('rounds 3 and 4: no inspector by signal, no network socket, no keyring, no stash, no new or unknown syscall', () => {
     // A child that sent the worker SIGUSR1 opened its Node inspector on 127.0.0.1:9229 and ran code in it.
     const out = join(mkdtempSync(join(tmpdir(), 'philobiblos-probe-')), 'probe');
     execFileSync(process.env.CC ?? 'cc', ['-O2', '-o', out, fileURLToPath(new URL('./sandbox-probe.c', import.meta.url))]);
@@ -384,6 +400,9 @@ describe('the job folder', () => {
     const errno = Object.fromEntries(res.trim().split('\n').map((l: string) => { const [k, v] = l.split(' '); return [k!, Number(v)]; }));
     const EPERM = 1, ENOSYS = 38;
     expect(errno).toMatchObject({ setxattrat: EPERM, removexattrat: EPERM, file_setattr: EPERM, keyctl: EPERM, add_key: EPERM, future: ENOSYS, far_future: ENOSYS, inet: EPERM, inet6: EPERM, netlink: EPERM, unix: 0, usr1_parent: EPERM, signal0_parent: 0 });
+    // Round 4: SysV IPC and POSIX queues (a stash between one child and the next), a descriptor's owner and CLONE_PARENT
+    // (the kernel signalling the worker for the child), clone3 (its flags unreadable): refused; fork and reads still work.
+    expect(errno).toMatchObject({ shmget: EPERM, msgget: EPERM, semget: EPERM, mq_open: EPERM, memfd_secret: EPERM, f_setown: EPERM, f_setsig: EPERM, f_setown_ex: EPERM, fiosetown: EPERM, f_getfl: 0, clone_parent: EPERM, clone3: ENOSYS, fork: 0 });
   });
 
   it('round 3: the worker refuses to run without --disable-sigusr1', () => {
@@ -418,6 +437,19 @@ describe('the job folder', () => {
     drop(id, Buffer.from('x'), { id, kind: 'image.reencode', createdAt: new Date(Date.now() - SERVER_WAIT_MS - 1000).toISOString() });
     await runPending(o);
     expect(readResult(root, id, 'image.reencode')).toEqual({ id, ok: false, error: 'timeout' });
+  });
+
+  it('round 4: a job written longer ago than JOB_START_MAX_AGE_MS is not started (it would outlive the server\'s hold)', async () => {
+    // A worker that comes back late (Docker's restart back-off) must not start a job the server's hold no longer covers.
+    expect(JOB_START_MAX_AGE_MS).toBe(HOLD_MARGIN_MS - 1_000);
+    const late = ID();
+    drop(late, Buffer.from('x'), { id: late, kind: 'image.reencode', createdAt: new Date(Date.now() - JOB_START_MAX_AGE_MS - 200).toISOString() });
+    await runPending(o);
+    expect(readResult(root, late, 'image.reencode')).toEqual({ id: late, ok: false, error: 'timeout' });
+    const fresh = ID();
+    drop(fresh, Buffer.from('x'), { id: fresh, kind: 'image.reencode', createdAt: new Date(Date.now() - JOB_START_MAX_AGE_MS + 1_500).toISOString() });
+    await runPending(o);
+    expect(readResult(root, fresh, 'image.reencode')).not.toMatchObject({ error: 'timeout' });
   });
 
   it('an unknown kind, or a name the server would never make, runs nothing', async () => {

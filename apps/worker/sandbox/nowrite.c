@@ -13,9 +13,14 @@
  * to openat), and so is every syscall numbered above the highest this filter knows (NR_KNOWN_MAX): a later kernel's new
  * call is refused, never let through. socket() is refused for every family but AF_UNIX (round 3: the child connected
  * to the worker's own Node inspector on 127.0.0.1), and SIGUSR1 can be sent to no one (kill, tkill, tgkill,
- * rt_sigqueueinfo, rt_tgsigqueueinfo, pidfd_send_signal): it would open a Node process's inspector. Other signals stay
- * possible (the filter cannot tell the child's own processes from the worker's, which has the same user): at worst
- * the worker dies and Docker restarts it. Writing to descriptors the child already holds (its stderr pipe, its answer
+ * rt_sigqueueinfo, rt_tgsigqueueinfo, pidfd_send_signal): it would open a Node process's inspector. Round 4: nor
+ * can the kernel be made to send one for the child (a descriptor's owner by fcntl F_SETOWN, F_SETOWN_EX, F_SETSIG or
+ * ioctl FIOSETOWN, SIOCSPGRP; clone with CLONE_PARENT, whose exit signal would go to the worker; clone3, whose flags
+ * the filter cannot read, answers ENOSYS), and nothing is kept between one child and the next outside a file (SysV
+ * shared memory, message queues and semaphores, POSIX message queues, memfd_secret). This filter is a second layer for
+ * SIGUSR1: what holds is every Node of the image running with --disable-sigusr1 (the worker main refuses to start
+ * without it). Other signals stay possible (the filter cannot tell the child's own processes from the worker's, which
+ * has the same user): at worst the worker dies and Docker restarts it. Writing to descriptors the child already holds (its stderr pipe, its answer
  * pipe) still works: those are not files in the job folder. A syscall of another ABI (x32, a foreign arch) kills the
  * process.
  *
@@ -66,6 +71,13 @@
   BPF_JUMP(BPF_JMP | BPF_JEQ | BPF_K, (v), 1, 0), \
   BPF_STMT(BPF_RET | BPF_K, SECCOMP_RET_ERRNO | EPERM), \
   BPF_STMT(BPF_LD | BPF_W | BPF_ABS, NR)
+/* A call refused when argument i (its low 32 bits) has any bit of `mask`; the number is reloaded after. */
+#define DENY_ARG_SET(n, i, mask) \
+  BPF_JUMP(BPF_JMP | BPF_JEQ | BPF_K, (n), 0, 4), \
+  BPF_STMT(BPF_LD | BPF_W | BPF_ABS, ARG_LO(i)), \
+  BPF_JUMP(BPF_JMP | BPF_JSET | BPF_K, (mask), 0, 1), \
+  BPF_STMT(BPF_RET | BPF_K, SECCOMP_RET_ERRNO | EPERM), \
+  BPF_STMT(BPF_LD | BPF_W | BPF_ABS, NR)
 /* An open-like call: refused when its flags (argument i) carry a write flag; the number is reloaded after. */
 #define DENY_OPEN(n, i) \
   BPF_JUMP(BPF_JMP | BPF_JEQ | BPF_K, (n), 0, 4), \
@@ -98,12 +110,27 @@ int main(int argc, char **argv) {
     DENY_NR(__NR_process_vm_writev), DENY_NR(438 /* pidfd_getfd */),
     DENY_NR(__NR_keyctl), DENY_NR(__NR_add_key), DENY_NR(__NR_request_key),
     DENY_NR(463 /* setxattrat */), DENY_NR(466 /* removexattrat */), DENY_NR(469 /* file_setattr */),
+    /* Round 4: nothing kept between one child and the next outside a file (SysV IPC, POSIX message queues). */
+    DENY_NR(__NR_shmget), DENY_NR(__NR_shmat), DENY_NR(__NR_shmctl), DENY_NR(__NR_msgget), DENY_NR(__NR_msgsnd),
+    DENY_NR(__NR_msgrcv), DENY_NR(__NR_msgctl), DENY_NR(__NR_semget), DENY_NR(__NR_semop), DENY_NR(__NR_semtimedop),
+    DENY_NR(__NR_semctl), DENY_NR(__NR_mq_open), DENY_NR(__NR_mq_unlink), DENY_NR(__NR_mq_timedsend),
+    DENY_NR(__NR_mq_timedreceive), DENY_NR(__NR_mq_notify), DENY_NR(__NR_mq_getsetattr), DENY_NR(447 /* memfd_secret */),
+    /* clone3's flags are behind a pointer: ENOSYS, and libc falls back to clone, whose flags the filter reads. */
+    BPF_JUMP(BPF_JMP | BPF_JEQ | BPF_K, 435 /* clone3 */, 0, 1),
+    BPF_STMT(BPF_RET | BPF_K, SECCOMP_RET_ERRNO | ENOSYS),
     BPF_JUMP(BPF_JMP | BPF_JGT | BPF_K, NR_KNOWN_MAX, 0, 1),
     BPF_STMT(BPF_RET | BPF_K, SECCOMP_RET_ERRNO | ENOSYS),
     DENY_ARG_NE(__NR_socket, 0, AF_UNIX), DENY_ARG_NE(__NR_socketpair, 0, AF_UNIX),
     DENY_ARG_EQ(__NR_kill, 1, SIGUSR1_NR), DENY_ARG_EQ(__NR_tkill, 1, SIGUSR1_NR), DENY_ARG_EQ(__NR_tgkill, 2, SIGUSR1_NR),
     DENY_ARG_EQ(__NR_rt_sigqueueinfo, 1, SIGUSR1_NR), DENY_ARG_EQ(__NR_rt_tgsigqueueinfo, 2, SIGUSR1_NR),
     DENY_ARG_EQ(424 /* pidfd_send_signal */, 1, SIGUSR1_NR),
+    /* Round 4: no signal sent on another's behalf. A descriptor's owner (fcntl F_SETOWN, F_SETOWN_EX, F_SETSIG; ioctl
+     * FIOSETOWN, SIOCSPGRP) would have the kernel signal the worker's main process (SIGIO, or SIGUSR1 by F_SETSIG), and
+     * clone with CLONE_PARENT makes a process whose exit signal (any, SIGUSR1 too) goes to the child's parent, the worker
+     * main. */
+    DENY_ARG_EQ(__NR_fcntl, 1, F_SETOWN), DENY_ARG_EQ(__NR_fcntl, 1, F_SETOWN_EX), DENY_ARG_EQ(__NR_fcntl, 1, F_SETSIG),
+    DENY_ARG_EQ(__NR_ioctl, 1, 0x8901 /* FIOSETOWN */), DENY_ARG_EQ(__NR_ioctl, 1, 0x8902 /* SIOCSPGRP */),
+    DENY_ARG_SET(__NR_clone, 0, 0x00008000 /* CLONE_PARENT */),
     BPF_JUMP(BPF_JMP | BPF_JEQ | BPF_K, 437 /* openat2 */, 0, 1),
     BPF_STMT(BPF_RET | BPF_K, SECCOMP_RET_ERRNO | ENOSYS),
 #if defined(__x86_64__)

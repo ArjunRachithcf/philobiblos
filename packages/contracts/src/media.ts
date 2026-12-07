@@ -61,6 +61,16 @@ export const jobTimeoutMs = (kind?: string) => (kind === 'video.frames' ? MEDIA_
 /** How long the server waits for a result; the worker skips a job older than this (nobody waits for it any more). */
 export const serverWaitMs = (kind?: string) => jobTimeoutMs(kind) + 10_000;
 export const SERVER_WAIT_MS = serverWaitMs();
+/**
+ * What the server adds to a job's time limit, from when it wrote the job, before another owner's job may follow it
+ * (apps/server/src/media/client.ts): the child must be gone by then.
+ */
+export const HOLD_MARGIN_MS = 5_000;
+/**
+ * The worker starts no job written longer ago than this (gate round 4): a job started later (a worker that was
+ * restarting, or busy) would run past the server's hold and meet the next owner's input. It answers `timeout` instead.
+ */
+export const JOB_START_MAX_AGE_MS = HOLD_MARGIN_MS - 1_000;
 
 /** The limits a caller asks for, never above MEDIA_LIMITS (a video's time limit for a video). */
 export function clampLimits(o: { timeoutMs?: number; heapMb?: number }, kind?: string): { timeoutMs: number; heapMb: number } {

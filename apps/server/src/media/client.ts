@@ -15,7 +15,7 @@
 // same owner follow each other at once (a decoder taken over by one of your files could only see another of yours).
 import { rmSync } from 'node:fs';
 import { ulid } from 'ulid';
-import { MEDIA_LIMITS, jobTimeoutMs, serverWaitMs, checkDirs, paths, prepareDirs, readResult, readUntrusted, workerAlive, writeAtomic, type MediaKind, type MediaResult } from '@philobiblos/contracts/media';
+import { HOLD_MARGIN_MS, MEDIA_LIMITS, jobTimeoutMs, serverWaitMs, checkDirs, paths, prepareDirs, readResult, readUntrusted, workerAlive, writeAtomic, type MediaKind, type MediaResult } from '@philobiblos/contracts/media';
 
 export class MediaUnavailable extends Error {
   constructor() { super('media processing is unavailable: the media worker is not running'); }
@@ -29,8 +29,7 @@ export const MAX_WAITING = 4;
 let chain: Promise<unknown> = Promise.resolve();
 /** The job in flight and those waiting behind it. */
 let pending = 0;
-/** What the server adds to a job's time limit before another owner's job may follow it. */
-export const HOLD_MARGIN_MS = 5_000;
+export { HOLD_MARGIN_MS } from '@philobiblos/contracts/media';
 /**
  * The last job handed over: whose, and until when its child may still run (its start, its time limit, a margin). At
  * start, nobody's, for the longest a child may run (gate round 3): a job handed over before a restart, whoever's it
@@ -99,6 +98,8 @@ async function runOne(root: string, kind: MediaKind, input: Uint8Array, o: Media
     const wait = last.until - Date.now();
     if (wait > 0) await new Promise((res) => setTimeout(res, wait));
   }
+  // Held from start to the job's own createdAt (round 4): the worker starts it within JOB_START_MAX_AGE_MS of that, or
+  // not at all, so its child is gone by createdAt + its limit + HOLD_MARGIN_MS.
   last = { owner, until: Date.now() + (o.holdMs ?? jobTimeoutMs(kind) + HOLD_MARGIN_MS) };
   prepareDirs(root);
   const id = ulid();
@@ -106,7 +107,9 @@ async function runOne(root: string, kind: MediaKind, input: Uint8Array, o: Media
   const until = Date.now() + Math.min(o.waitMs ?? serverWaitMs(kind), serverWaitMs(kind));
   try {
     writeAtomic(p.input, input);
-    writeAtomic(p.job, JSON.stringify({ id, kind, createdAt: new Date().toISOString() }));
+    const created = new Date();
+    writeAtomic(p.job, JSON.stringify({ id, kind, createdAt: created.toISOString() }));
+    last = { owner, until: created.getTime() + (o.holdMs ?? jobTimeoutMs(kind) + HOLD_MARGIN_MS) };
     for (;;) {
       // Every round: the worker must not have swapped a folder for a link.
       checkDirs(root);
