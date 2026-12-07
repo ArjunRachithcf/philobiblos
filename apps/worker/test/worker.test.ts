@@ -221,7 +221,7 @@ describe('nothing of a job outlives it', () => {
       const [childPid] = pidsIn((await runChild(o, 'test.linger', join(root, `${id}.in`), id)).data) as [number, number];
       expect(othersOfMyUser().filter((p) => !before.has(p) && p === childPid)).toEqual([]);
     }
-  });
+  }, 30_000); // twenty children, each a TypeScript start: about 4 s here, more on a busy runner
 
   it('when one is found, the job fails and the worker exits (Docker restarts it, and its PID namespace with it)', async () => {
     const id = ID();
