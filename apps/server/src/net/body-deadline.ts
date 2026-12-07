@@ -4,6 +4,13 @@
 /** How long any request but an authorised share upload may take to send its body. */
 export const BODY_DEADLINE_MS = 30_000;
 
+/**
+ * How long a connection may go without a byte either way (gate round 4: a client that stopped reading held its
+ * connection, and the file being sent to it, for as long as it liked). Longer than a share upload's own idle limit
+ * (shares.ts SHARE_UPLOADS.idleMs), so it never cuts one that is still within it.
+ */
+export const SOCKET_IDLE_MS = 60_000;
+
 export const BODY_TIMERS = new WeakMap<object, NodeJS.Timeout>();
 export const SPARED = new WeakSet<object>();
 
