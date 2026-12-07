@@ -299,4 +299,30 @@ describe('upgrades', () => {
       expect(() => client.prepare('UPDATE book SET isbn13 = ? WHERE id = ?').run(bad, 'ok')).toThrow(/CHECK book\.isbn13/);
     }
   });
+
+  it('AI runs from before the keyed hash lose only their plain input hash: spend, output and links kept (philobiblos#89)', () => {
+    const dir = join(mkdtempSync(join(tmpdir(), 'philobiblos-mig-')), 'drizzle');
+    cpSync(drizzleDir, dir, { recursive: true });
+    const journal = JSON.parse(readFileSync(join(dir, 'meta/_journal.json'), 'utf8')) as { entries: { tag: string }[] };
+    const before = journal.entries.findIndex((e) => e.tag === '0031_ai_input_hmac');
+    expect(before).toBeGreaterThan(0);
+    writeFileSync(join(dir, 'meta/_journal.json'), JSON.stringify({ ...journal, entries: journal.entries.slice(0, before) }));
+    const client = new Database(':memory:');
+    client.pragma('foreign_keys = ON');
+    const db = drizzle(client);
+    migrate(db, { migrationsFolder: dir });
+    const plain = createHash('sha256').update('["readSentence","read_sentence.v1","ollama","m","…","an invented sentence",[]]').digest('hex');
+    client.prepare(`INSERT INTO person (id, name, role) VALUES ('p', 'P', 'adult')`).run();
+    const run = client.prepare(`INSERT INTO ai_run (id, job, provider, model, prompt_version, input_hash, output_json, cost_c, started_at, tokens, person_id) VALUES (?, ?, 'ollama', 'm', 'v1', ?, ?, 3, '2026-12-01T00:00:00.000Z', 120, 'p')`);
+    run.run('r1', 'readSentence', plain, '{"themes":[],"titles":[]}');
+    run.run('r2', 'tagBook', plain.replace(/^./, 'f'), null);
+    client.prepare(`INSERT INTO sentence (id, person_id, text, created_at, run_id) VALUES ('s', 'p', 'an invented sentence', '2026-12-01T00:00:00.000Z', 'r1')`).run();
+    migrate(db, { migrationsFolder: drizzleDir });
+    expect(client.prepare('SELECT id, input_hash, output_json, cost_c, tokens, person_id FROM ai_run ORDER BY id').all()).toEqual([
+      { id: 'r1', input_hash: 'before-hmac', output_json: '{"themes":[],"titles":[]}', cost_c: 3, tokens: 120, person_id: 'p' },
+      { id: 'r2', input_hash: 'before-hmac', output_json: null, cost_c: 3, tokens: 120, person_id: 'p' },
+    ]);
+    expect(client.prepare('SELECT run_id FROM sentence').get()).toEqual({ run_id: 'r1' });
+    expect(JSON.stringify(client.prepare('SELECT * FROM ai_run').all())).not.toMatch(/[0-9a-f]{64}/);
+  });
 });

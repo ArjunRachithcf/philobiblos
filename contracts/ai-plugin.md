@@ -43,7 +43,8 @@ Every job's output has a schema in `ai/`: `explain_pick.schema.json` (`why`, at 
 Prompts are versioned files in `packages/ai/prompts/<job>.v<N>.md`. Every call stores provider, model, prompt
 version, input hash, output, cost. Identical input hash + prompt version reuses the stored output (cache); the hash
 covers the provider, the model and the whole prompt, and a stored output is reused only for the same person (and the
-same `takeaways_of`), and only after it validates again.
+same `takeaways_of`), and only after it validates again. The input hash is an HMAC-SHA-256, keyed by a key derived
+from the sealing key (HKDF-SHA-256, `info = "ai-input"`), never a plain hash of the prompt (philobiblos#89).
 
 **Underneath** (`packages/ai/src/provider.ts`): a provider is a `Model`, one call that takes the prompt and answers
 text, and reaches its host only through a `Transport` the server hands it (its egress client, held to that one host).

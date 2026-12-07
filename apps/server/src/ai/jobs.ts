@@ -17,7 +17,7 @@ import { holdsTakeaways, type Model } from '@philobiblos/ai';
 import type { Config } from '../config';
 import type { Db } from '../db/open';
 import * as t from '../db/schema';
-import { household } from '../household/people';
+import { getPerson, household } from '../household/people';
 import { SealError, sealingKey, unseal } from '../household/sealed';
 import type { Outcome } from '../jobs/books';
 import { counts, countedTags, fromAi } from '../knowledge/tags';
@@ -29,7 +29,7 @@ import { addressParts } from '../mail/read';
 import { SEALED } from '../routes/month';
 import { thisMonth } from '../month/plan';
 import { modelFor, type ModelDeps } from './model';
-import { AiBudget, AiError, runAi } from './run';
+import { AiBudget, AiError, inputKey, runAi } from './run';
 import { getAi } from './settings';
 
 /** How much one run of each job does at most (the budget caps the calls and tokens on top). */
@@ -85,7 +85,9 @@ function fairShares(db: Db, since: string, day: string): (typeof t.share.$inferS
          used_t AS (SELECT token_id, count(*) AS n FROM share WHERE ai_read_at >= ${day} AND token_id IS NOT NULL GROUP BY token_id),
          unread AS (SELECT id, person_id, token_id, created_at,
                  row_number() OVER (PARTITION BY token_id ORDER BY created_at, id) AS rt
-               FROM share WHERE status = 'done' AND found_json IS NULL AND created_at > ${since}),
+               FROM share WHERE status = 'done' AND found_json IS NULL AND created_at > ${since}
+                 -- A share is read only while its sharer is an adult: one who has since become a kid waits (philobiblos#26).
+                 AND person_id IN (SELECT id FROM person WHERE role <> 'kid')),
          -- Within its token's reads left first, then ranked per person among those.
          by_token AS (SELECT unread.* FROM unread LEFT JOIN used_t ON used_t.token_id = unread.token_id
                WHERE unread.token_id IS NULL OR unread.rt <= ${SHARE_AI.perToken} - coalesce(used_t.n, 0)),
@@ -106,13 +108,13 @@ export class AiJobs {
   private again = false;
   constructor(private readonly db: Db, private readonly cfg: Pick<Config, 'ollamaUrl' | 'egress' | 'sealingKey' | 'dataDir' | 'locale'>, private readonly o: AiJobOptions = {}) {}
 
-  private start(job: 'read' | 'link' | 'suggest' | 'explain'): { why: string } | { why?: undefined; model: Model; budget: AiBudget; address: string[]; wildcards: boolean } {
+  private start(job: 'read' | 'link' | 'suggest' | 'explain'): { why: string } | { why?: undefined; model: Model; budget: AiBudget; address: string[]; inputKey: Buffer; wildcards: boolean } {
     const s = getAi(this.db);
     if (!s.jobs[job]) return { why: 'this job is turned off (Settings)' };
     const m = this.o.model ? { model: this.o.model(), why: '' } : modelFor(this.db, this.cfg, this.o);
     if (!m.model) return { why: m.why ?? 'no AI model' };
     const model: Model = m.model;
-    return { model, budget: this.o.budget?.() ?? new AiBudget(), address: address(this.db, this.cfg), wildcards: s.jobs.wildcards };
+    return { model, budget: this.o.budget?.() ?? new AiBudget(), address: address(this.db, this.cfg), inputKey: inputKey(this.cfg), wildcards: s.jobs.wildcards };
   }
   private now() { return (this.o.now ?? (() => new Date()))(); }
 
@@ -140,6 +142,9 @@ export class AiJobs {
     let n = 0;
     for (const r of rows) {
       if (spent.has(`p:${r.personId}`) || (r.tokenId && spent.has(`t:${r.tokenId}`))) continue;
+      // The sharer's role now, not when they shared or when this run chose it: a kid's share is never read.
+      const sharer = getPerson(this.db, r.personId);
+      if (!sharer || sharer.role === 'kid') continue;
       // Checked again here (fairShares chose within the caps; this is the guard).
       if (readToday(eq(t.share.personId, r.personId)) >= SHARE_AI.perPerson || (r.tokenId && readToday(eq(t.share.tokenId, r.tokenId)) >= SHARE_AI.perToken)) continue;
       const kept = (JSON.parse(r.mediaJson) as { path: string; at?: number }[]).slice(0, 30);
@@ -147,7 +152,7 @@ export class AiJobs {
       const input = { images: kept.map((k): Image => ({ path: k.path, mimeType: 'image/jpeg', ...(k.at != null ? { atSeconds: k.at } : {}) })), ...(r.caption ? { caption: r.caption } : {}), ...(r.url ? { url: r.url } : {}) };
       let found: Record<string, unknown>;
       try {
-        const { output } = await runAi(this.db, s.model, 'extractTitles', input, { budget: s.budget, personId: r.personId, images, address: s.address, share: { personId: r.personId, tokenId: r.tokenId } });
+        const { output } = await runAi(this.db, s.model, 'extractTitles', input, { budget: s.budget, personId: r.personId, images, address: s.address, inputKey: s.inputKey, share: { personId: r.personId, tokenId: r.tokenId } });
         // What the AI could look at, in Philobiblos's words, for the Inbox.
         found = { ...output, readFrom: images.length && s.model.supportsVision ? 'images' : 'caption' };
       } catch (e) {
@@ -187,7 +192,7 @@ export class AiJobs {
         const vocabulary = db.select({ id: t.idea.id, name: t.idea.name }).from(t.idea).where(isNull(t.idea.mergedInto)).all().filter((i) => !onlyPrivate.has(i.id)).map((r) => r.name).sort();
         const blurb = db.select({ d: t.bookMeta.description }).from(t.bookMeta).where(eq(t.bookMeta.bookId, b.id)).get()?.d ?? undefined;
         const ref = bookRef(b);
-        const tag = await runAi(db, s.model, 'tagBook', { book: ref, ...(blurb ? { blurb } : {}), ideaVocabulary: vocabulary, kidsThemes: [...KIDS_THEMES] }, { budget: s.budget, address: s.address });
+        const tag = await runAi(db, s.model, 'tagBook', { book: ref, ...(blurb ? { blurb } : {}), ideaVocabulary: vocabulary, kidsThemes: [...KIDS_THEMES] }, { budget: s.budget, address: s.address, inputKey: s.inputKey });
         // A name the household has: a proposed tag in that idea. Any other name stays a proposal by name only: no idea
         // row, so it is in no later prompt's vocabulary unless a person confirms it (knowledge/from-run.ts).
         const known = (tag.output.ideas ?? []).map((x) => ({ x, ideaId: knownIdea(db, x.name) }));
@@ -206,7 +211,7 @@ export class AiJobs {
           const readBooks = ordered.map((r) => ({ ...r, ideas: r.ideas.map((name) => ({ name, layer: layers.get(`${r.id}\u0000${name}`) ?? 'core' as const, confidence: 1 })) }));
           const input = { candidate: { ...ref, ideas: candIdeas }, readBooks };
           // Their takeaways are in it only if they turned that on (ai-context.ts); the run then says whose.
-          const run = await runAi(db, s.model, 'proposeLinks', input, { budget: s.budget, personId: p.id, takeawaysOf: holdsTakeaways('proposeLinks', input) ? p.id : null, address: s.address });
+          const run = await runAi(db, s.model, 'proposeLinks', input, { budget: s.budget, personId: p.id, takeawaysOf: holdsTakeaways('proposeLinks', input) ? p.id : null, address: s.address, inputKey: s.inputKey });
           links += proposeLinks(db, run.runId, run.output.links.map((l) => ({ fromBook: b.id, toBook: l.toBookId, reason: l.reason, confidence: l.confidence })));
         }
         // The household's owned books in the same ideas: does it repeat one?
@@ -215,7 +220,7 @@ export class AiJobs {
         const owned = ownedIds.filter((id) => sameIdea.has(id));
         if (owned.length) {
           const refs = db.select().from(t.book).where(inArray(t.book.id, owned)).all().map(bookRef);
-          const red = await runAi(db, s.model, 'checkRedundant', { candidate: ref, owned: refs }, { budget: s.budget, address: s.address });
+          const red = await runAi(db, s.model, 'checkRedundant', { candidate: ref, owned: refs }, { budget: s.budget, address: s.address, inputKey: s.inputKey });
           if (red.output.repeats) db.insert(t.redundancy).values({ bookId: b.id, repeatsBook: red.output.repeats, reason: red.output.reason ?? 'The AI thinks it repeats this book', state: 'proposed' }).onConflictDoNothing().run();
         }
         n++;
@@ -249,7 +254,7 @@ export class AiJobs {
       });
       const backlog = db.select({ title: t.book.title }).from(t.candidate).innerJoin(t.book, eq(t.book.id, t.candidate.bookId)).where(eq(t.candidate.personId, p.id)).all().map((r) => r.title);
       try {
-        await runAi(db, s.model, 'suggestNext', { brain: { ideas }, backlogTitles: backlog, owned: ownedTitles, wildcards: s.wildcards, max: 3 }, { budget: s.budget, personId: p.id, address: s.address });
+        await runAi(db, s.model, 'suggestNext', { brain: { ideas }, backlogTitles: backlog, owned: ownedTitles, wildcards: s.wildcards, max: 3 }, { budget: s.budget, personId: p.id, address: s.address, inputKey: s.inputKey });
         n++;
       } catch (e) {
         const stop = stopped(e, `${n} people`);
@@ -289,7 +294,7 @@ export class AiJobs {
       const audience = tag?.privateTo || used.some((x) => x.privateTo) ? l.forPerson : null;
       const buildsOn = to.length ? db.select({ title: t.book.title }).from(t.book).where(inArray(t.book.id, to)).all().map((x) => x.title) : [];
       try {
-        const { output } = await runAi(db, s.model, 'explainPick', { pick: bookRef(b), move: (l.move ?? 'intro') as never, buildsOn, idea }, { budget: s.budget, personId: l.forPerson, address: s.address });
+        const { output } = await runAi(db, s.model, 'explainPick', { pick: bookRef(b), move: (l.move ?? 'intro') as never, buildsOn, idea }, { budget: s.budget, personId: l.forPerson, address: s.address, inputKey: s.inputKey });
         db.update(t.orderLine).set({ why: output.why, whyAudience: audience }).where(and(eq(t.orderLine.orderId, order.id), eq(t.orderLine.bookId, b.id))).run();
         n++;
       } catch (e) {

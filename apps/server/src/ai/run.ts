@@ -11,15 +11,19 @@
 //   input, one-line texts), every string through `safeField` (no piece of the delivery address, no long digit runs), and
 //   validated again. Invalid or failed: tried once more, then the run is logged as failed.
 // - Every call is logged in ai_run (provider, model, prompt version, input hash, output or error, cost); an identical
-//   input under the same prompt version, provider, model and person reuses the stored output.
+//   input under the same prompt version, provider, model and person reuses the stored output. The input hash is an
+//   HMAC keyed from the sealing key (inputKey, philobiblos#89), so a copy of the database cannot confirm a guessed
+//   prompt (a free sentence, what someone wrote about a book) by hashing it, even after that text is gone.
 // - Errors are Philobiblos's own words: never a key, the prompt or what the model answered.
-import { createHash } from 'node:crypto';
+import { createHash, createHmac, hkdfSync, randomBytes } from 'node:crypto';
 import { and, eq, isNotNull, isNull } from 'drizzle-orm';
 import { ulid } from 'ulid';
 import { validateAiOutput } from '@philobiblos/contracts';
 import { JOBS, ModelError, buildPrompt, holdsTakeaways, wireSchema, type JobIO, type JobName, type Model } from '@philobiblos/ai';
+import type { Config } from '../config';
 import type { Db } from '../db/open';
 import * as t from '../db/schema';
+import { SealError, sealingKey } from '../household/sealed';
 import { safeField } from '../mail/read';
 import { claudeMayReadSentences } from '../library/settings';
 import { getAi } from './settings';
@@ -58,8 +62,24 @@ export class AiError extends Error {
   }
 }
 
+/** This process's own key, when there is no sealing key to derive one from: the cache lasts until a restart. */
+const PROCESS_KEY = randomBytes(32);
+
+/**
+ * The HMAC key of ai_run.input_hash: HKDF-SHA-256 of the sealing key, info "ai-input" (the sealing key is never an HMAC
+ * key itself; join codes derive theirs with "join-code"). Without a sealing key, or with one that cannot be read, a
+ * random key of this process: never the plain hash. Rows hashed under another key (or before philobiblos#89) only miss.
+ */
+export function inputKey(cfg: Pick<Config, 'sealingKey'>): Buffer {
+  let k: Buffer | null = null;
+  try { k = sealingKey(cfg); } catch (e) { if (!(e instanceof SealError)) throw e; }
+  return k ? Buffer.from(hkdfSync('sha256', k, Buffer.alloc(0), 'ai-input', 32)) : PROCESS_KEY;
+}
+
 export interface RunContext {
   budget: AiBudget;
+  /** The input hash's HMAC key (inputKey): every run is keyed, none stores a plain hash of its prompt. */
+  inputKey: Buffer;
   /** Whose request it serves (ai_run.person_id). */
   personId?: string | null;
   /** Whose takeaways the input holds; required exactly when it holds any. */
@@ -132,7 +152,8 @@ export async function runAi<J extends JobName>(db: Db, model: Model, job: J, inp
   }
   const built = buildPrompt(job, input as never, images.length);
   if (built.system.length + built.user.length > AI_LIMITS.prompt) throw new AiError('too_large', `a prompt over ${AI_LIMITS.prompt} characters`);
-  const inputHash = sha(JSON.stringify([job, built.promptVersion, model.provider, model.model, built.system, built.user, images.map((b) => sha(b))]));
+  if (ctx.inputKey.length < 32) throw new AiError('failed', 'the input hash needs a key of 32 bytes');
+  const inputHash = createHmac('sha256', ctx.inputKey).update(JSON.stringify([job, built.promptVersion, model.provider, model.model, built.system, built.user, images.map((b) => sha(b))])).digest('hex');
   const personId = ctx.personId ?? null, takeawaysOf = ctx.takeawaysOf ?? null;
 
   const hit = db.select().from(t.aiRun).where(and(

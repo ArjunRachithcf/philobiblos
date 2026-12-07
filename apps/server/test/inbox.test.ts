@@ -187,6 +187,22 @@ describe('POST /shares: CSRF, limits, types by their bytes, and the media worker
     expect((await share(a, [{ name: 'media', file: PNG, filename: 'notes.txt', type: 'text/plain' }])).statusCode).toBe(202);
   });
 
+  it('a JPEG with fill bytes (0xFF) before its first marker is a JPEG; fill alone, or a fill without a marker after it, is not (philobiblos#23)', async () => {
+    const filled = Buffer.from([0xff, 0xd8, 0xff, 0xff, 0xff, 0xe0, 0, 16, 1, 2]);
+    expect(imageType(filled)).toBe('jpeg');
+    expect(imageType(Buffer.from([0xff, 0xd8, 0xff, 0xff, 0xdb, 0, 67]))).toBe('jpeg');
+    // The marker's length must still be read whole, after the fill.
+    expect(imageType(filled.subarray(0, 7))).toBeNull();
+    expect(imageType(filled.subarray(0, 8))).toBe('jpeg');
+    for (const b of [Buffer.alloc(64, 0xff), Buffer.concat([Buffer.from([0xff, 0xd8]), Buffer.alloc(62, 0xff)]), Buffer.from([0xff, 0xd8, 0xff, 0xff, 0x00, 0, 2]), Buffer.from([0xff, 0xd8, 0xff, 0xff, 0xe0, 0, 1]), Buffer.from([0xff, 0xd8, 0xfe, 0xff, 0xe0, 0, 16])]) {
+      expect(imageType(b), b.toString('hex')).toBeNull();
+    }
+    // Uploaded: taken, as the same file without the fill would be.
+    const w = worker();
+    const a = await app({ media: w.media });
+    expect((await share(a, [{ name: 'media', file: Buffer.concat([filled, Buffer.alloc(80, 7)]) }])).statusCode).toBe(202);
+  });
+
   it('a video goes to the worker as a video; only its frames are kept (NN-MM.jpg, with their offsets), and it counts as one file', async () => {
     const w = worker((b) => (b[4] === 0x66 ? { id: 'j', ok: true, kind: 'video.frames', frames: [{ width: 4, height: 3, bytes: OUT.length, at: 0 }, { width: 4, height: 3, bytes: OUT.length, at: 2 }], images: [OUT, OUT] } : { id: 'j', ok: true, kind: 'image.reencode', width: 1, height: 1, format: 'jpeg', bytes: OUT.length, image: OUT }));
     const a = await app({ media: w.media });
@@ -328,8 +344,13 @@ describe('POST /shares: CSRF, limits, types by their bytes, and the media worker
   it(`${SHARE_RATE.max} shares a person in ten minutes, then 429`, async () => {
     const a = await app();
     for (let i = 0; i < SHARE_RATE.max; i++) expect((await share(a, [{ name: 'url', value: `https://example.org/p/${i}` }])).statusCode).toBe(202);
-    expect((await share(a, [{ name: 'url', value: 'https://example.org/p/x' }])).statusCode).toBe(429);
-    expect((await share(a, [{ name: 'url', value: 'https://example.org/p/y' }], { cookie: a.sam, origin: ORIGIN })).statusCode).toBe(202);
+    const late = await share(a, [{ name: 'url', value: 'https://example.org/p/x' }]);
+    expect(late.statusCode).toBe(429);
+    // Answered before its body is read: the connection closes after it (philobiblos#23).
+    expect(late.headers.connection).toBe('close');
+    const ok = await share(a, [{ name: 'url', value: 'https://example.org/p/y' }], { cookie: a.sam, origin: ORIGIN });
+    expect(ok.statusCode).toBe(202);
+    expect(ok.headers.connection).not.toBe('close');
   });
 
   it('a share is its sharer\'s: another adult gets 404, sees nothing of it in the Inbox, and cannot decide or dismiss it', async () => {
@@ -388,10 +409,14 @@ describe('uploads cannot be held open (PR #21 review): two a person, a few for t
     const port = await listening(a);
     const mine = [0, 1, 2, 3].map(() => slow(port, { cookie: a.alex, origin: ORIGIN }, { first: JPEG, everyMs: 100 }));
     await within(3000, () => SHARE_UPLOADS.active === 2 && mine.filter((u) => u.status() === '429').length === 2);
+    // A 429 closes its connection at once: the unread upload holds no socket (philobiblos#23).
+    await within(3000, () => mine.filter((u) => u.status() === '429').every((u) => u.isClosed()));
+    expect(mine.filter((u) => u.status() === null).some((u) => u.isClosed())).toBe(false);
     // A token is its person's: it counts against the same two.
     const { token } = await newToken(a);
     const viaToken = slow(port, { authorization: `Bearer ${token}` }, { first: JPEG, everyMs: 100 });
     await within(3000, () => viaToken.status() === '429');
+    await within(3000, () => viaToken.isClosed());
     const other = slow(port, { cookie: a.sam, origin: ORIGIN });
     other.finish();
     await within(3000, () => other.status() !== null);
@@ -463,6 +488,23 @@ describe('uploads cannot be held open (PR #21 review): two a person, a few for t
     viaSession.finish();
     await within(3000, () => viaSession.status() !== null);
     expect(viaSession.status()).toBe('202');
+  });
+
+  it('an adult who becomes a kid has their open uploads cut at once, and only theirs (philobiblos#23)', async () => {
+    const a = await app();
+    const port = await listening(a);
+    const { token } = await newToken(a, a.sam);
+    const samSession = slow(port, { cookie: a.sam, origin: ORIGIN }, { first: JPEG, everyMs: 100 });
+    const samToken = slow(port, { authorization: `Bearer ${token}` }, { first: JPEG, everyMs: 100 });
+    const alex = slow(port, { cookie: a.alex, origin: ORIGIN }, { first: JPEG, everyMs: 100 });
+    await within(3000, () => SHARE_UPLOADS.active === 3 && staged(a).length === 3);
+    expect((await a.app.inject({ method: 'PATCH', url: '/api/people/p_sam', headers: { cookie: a.alex, origin: ORIGIN }, payload: { role: 'kid', birthYear: 2018 } })).statusCode).toBe(200);
+    await within(3000, () => samSession.isClosed() && samToken.isClosed());
+    expect([alex.isClosed(), SHARE_UPLOADS.active, staged(a).length]).toEqual([false, 1, 1]);
+    alex.finish();
+    await within(3000, () => alex.status() !== null);
+    expect(alex.status()).toBe('202');
+    expect(a.db.select().from(t.share).all().map((s) => s.personId)).toEqual(['p_alex']);
   });
 });
 

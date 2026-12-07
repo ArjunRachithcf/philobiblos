@@ -43,15 +43,16 @@ export function contains(phrases: readonly string[]): (line: string) => boolean 
 
 /**
  * A subject template such as `Your order ({number})`: the subject, folded and in any case, is the text before
- * `{number}`, then a number (a digit, then digits and spaces), then the text after it. A space before `{number}` may be
- * left out (`Nr.123`). The number is returned as written; whether it reads (4 to 11 digits) is the caller's question.
+ * `{number}`, then a number (a digit, then digits, spaces and dashes), then the text after it. A space before `{number}`
+ * may be left out (`Nr.123`). The number is returned as written; whether it reads (4 to 11 digits) is the caller's
+ * question, so a number written another way (`1234-5678`, `1234 5678`) fails closed there, never reads as another mail.
  */
 export function subjectMatcher(template: string): (subject: string) => string | null {
   const at = template.indexOf('{number}');
   const head = template.slice(0, at);
   const before = fold(head).toLowerCase();
   const after = fold(template.slice(at + '{number}'.length)).toLowerCase();
-  const re = new RegExp(`^${literal(before)}${/\s$/.test(head) ? ' ?' : ''}(\\d[\\d ]*)${/^\s/.test(template.slice(at + 8)) ? ' ' : ''}${literal(after)}$`, 'u');
+  const re = new RegExp(`^${literal(before)}${/\s$/.test(head) ? ' ?' : ''}(\\d[\\d\\p{Pd} ]*)${/^\s/.test(template.slice(at + 8)) ? ' ' : ''}${literal(after)}$`, 'u');
   return (subject) => {
     const s = fold(subject).toLowerCase();
     const m = re.exec(s);

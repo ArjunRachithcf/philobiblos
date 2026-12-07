@@ -160,6 +160,27 @@ describe('an invoice typed in: copies, as a verified invoice would make them', (
     expect(db.select().from(t.book).where(eq(t.book.title, 'Идиот')).all()).toHaveLength(1);
   });
 
+  it('a title in another script that names several books is refused too, never a third book (philobiblos#88)', () => {
+    const db = world();
+    db.insert(t.book).values([
+      { id: 'b_don1', title: 'Тихий Дон', authorsJson: '["Пётр Иванов"]', audience: 'adult', normKey: 'x', createdAt: NOW.toISOString() },
+      { id: 'b_don2', title: 'Тихий Дон', authorsJson: '["Анна Петрова"]', audience: 'adult', normKey: 'x', createdAt: NOW.toISOString() },
+      { id: 'b_han1', title: '三体', authorsJson: '["王小明"]', audience: 'adult', normKey: 'x', createdAt: NOW.toISOString() },
+      { id: 'b_han2', title: '三体', authorsJson: '["李华"]', audience: 'adult', normKey: 'x', createdAt: NOW.toISOString() },
+    ]).run();
+    const s = snapshot(db);
+    refused(db, { kind: 'invoice', lines: [{ title: 'ТИХИЙ ДОН', qty: 1, price: 1000 }] }, 400, /row 1.*several books/);
+    refused(db, { kind: 'invoice', lines: [{ title: '三体', qty: 1, price: 1000 }] }, 400, /row 1.*several books/);
+    expect(snapshot(db)).toBe(s);
+    record(db, { kind: 'invoice', lines: [{ title: 'Тихий Дон', author: 'Анна Петрова', qty: 1, price: 1000 }, { title: '三体', author: '李华', qty: 1, price: 1000 }] });
+    expect(db.select().from(t.copy).where(eq(t.copy.bookId, 'b_don2')).all()).toHaveLength(1);
+    expect(db.select().from(t.copy).where(eq(t.copy.bookId, 'b_han2')).all()).toHaveLength(1);
+    expect(db.select().from(t.copy).where(eq(t.copy.bookId, 'b_don1')).all()).toHaveLength(0);
+    // The same title by an author neither of them has: a book of its own, not "several books".
+    record(db, { kind: 'invoice', lines: [{ title: 'Тихий Дон', author: 'Ольга Смирнова', qty: 1, price: 1000 }] });
+    expect(db.select().from(t.book).where(eq(t.book.title, 'Тихий Дон')).all()).toHaveLength(3);
+  });
+
   it('two lines of the same new book are one book with two copies', () => {
     const db = world();
     record(db, { kind: 'invoice', lines: [{ title: 'Paper Boats', qty: 1, price: 900 }, { title: 'Paper boats', qty: 1, price: 900 }] });
