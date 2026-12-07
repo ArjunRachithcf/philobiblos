@@ -86,32 +86,47 @@ export interface PeopleNotice {
  * Tells the other admins and the person (never the admin who made it) that someone in the household changed: added,
  * approved, renamed, given another role, removed. At most PEOPLE_PUSH.max an hour; past that nothing is dropped: the
  * people to tell are gathered and told once, PEOPLE_PUSH.coalesceMs later (gate round 2: a burst of harmless changes
- * could hide the one that mattered).
+ * could hide the one that mattered). Round 3: what waits is kept in `pending_notice`, not in memory, so a restart drops
+ * none: a notifier made at start sends what an earlier run left, PEOPLE_PUSH.coalesceMs on.
  */
-export function peopleNotifier(db: Db, cfg: Pick<Config, 'sealingKey'> & Partial<Pick<Config, 'mode'>>, egress: Egress, o: { setTimer?: (f: () => void, ms: number) => unknown } = {}): (n: PeopleNotice) => void {
+export function peopleNotifier(db: Db, cfg: Pick<Config, 'sealingKey'> & Partial<Pick<Config, 'mode'>>, egress: Egress, o: { setTimer?: (f: () => void, ms: number) => unknown; now?: () => Date } = {}): (n: PeopleNotice) => void {
   const limit = new Limiter(PEOPLE_PUSH.max, PEOPLE_PUSH.windowMs);
-  const later = new Set<string>();
-  const laterDevices = new Map<string, (typeof t.pushSubscription.$inferSelect)>();
+  const now = o.now ?? (() => new Date());
   let timer = false;
   const setTimer = o.setTimer ?? ((f: () => void, ms: number) => setTimeout(f, ms).unref());
   const send = (people: string[], devices: (typeof t.pushSubscription.$inferSelect)[]) => {
     if (people.length || devices.length) void notify(db, cfg, egress, 'people', { people, devices }).catch(() => undefined);
   };
+  const flush = () => {
+    timer = false;
+    const rows = db.transaction((tx) => {
+      const all = tx.select().from(t.pendingNotice).all();
+      tx.delete(t.pendingNotice).run();
+      return all;
+    });
+    const here = new Set(household(db).map((p) => p.id));
+    const people = rows.flatMap((r) => (r.id.startsWith('p:') && r.personId && here.has(r.personId) ? [r.personId] : []));
+    const devices = rows.flatMap((r) => (r.id.startsWith('d:') && r.endpoint && r.p256dh && r.auth
+      ? [{ id: r.id.slice(2), personId: r.personId ?? '', endpoint: r.endpoint, p256dh: r.p256dh, auth: r.auth, createdAt: r.at, lastSentAt: null }]
+      : []));
+    send(people, devices);
+  };
+  const later = () => {
+    if (timer) return;
+    timer = true;
+    setTimer(flush, PEOPLE_PUSH.coalesceMs);
+  };
+  if (db.select({ id: t.pendingNotice.id }).from(t.pendingNotice).limit(1).get()) later();
   return ({ personId, by, devices = [] }) => {
     const told = household(db).filter((p) => p.id !== by && (p.role === 'admin' || p.id === personId)).map((p) => p.id);
     if (limit.hit('people')) { send(told, devices); return; }
-    for (const id of told) later.add(id);
-    for (const d of devices) laterDevices.set(d.id, d);
-    if (timer) return;
-    timer = true;
-    setTimer(() => {
-      timer = false;
-      const people = [...later].filter((id) => household(db).some((p) => p.id === id));
-      const ds = [...laterDevices.values()];
-      later.clear();
-      laterDevices.clear();
-      send(people, ds);
-    }, PEOPLE_PUSH.coalesceMs);
+    const at = now().toISOString();
+    db.transaction((tx) => {
+      for (const id of told) tx.insert(t.pendingNotice).values({ id: `p:${id}`, personId: id, at }).onConflictDoNothing().run();
+      // A device's person may be gone by the time it is sent: the copy keeps no tie to them.
+      for (const d of devices) tx.insert(t.pendingNotice).values({ id: `d:${d.id}`, personId: null, endpoint: d.endpoint, p256dh: d.p256dh, auth: d.auth, at }).onConflictDoNothing().run();
+    });
+    later();
   };
 }
 

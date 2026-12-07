@@ -252,7 +252,8 @@ CREATE TABLE idea_merge (                  -- who merged which idea into which, 
   merged_by      TEXT REFERENCES person(id) ON DELETE SET NULL,
   merged_at      TEXT NOT NULL,
   undone_by      TEXT REFERENCES person(id) ON DELETE SET NULL,
-  undone_at      TEXT
+  undone_at      TEXT,
+  private_to     TEXT REFERENCES person(id) ON DELETE CASCADE -- made while the idea was only private rows': its maker's alone
 );
 
 CREATE TABLE person_change (               -- who was added, approved, renamed, re-roled or removed, by whom, when
@@ -261,6 +262,16 @@ CREATE TABLE person_change (               -- who was added, approved, renamed, 
   name       TEXT NOT NULL,                -- copied: the row outlives the person
   change     TEXT NOT NULL,
   by_id      TEXT REFERENCES person(id) ON DELETE SET NULL,
+  at         TEXT NOT NULL,
+  kind       TEXT NOT NULL DEFAULT 'other' -- added, approved, declined, role, name, handle, removed, recovery
+);
+
+CREATE TABLE pending_notice (              -- people notices past the hourly limit, kept across a restart (round 3)
+  id         TEXT PRIMARY KEY NOT NULL,     -- p:<person id> to tell, or d:<device id> of a device the change ends
+  person_id  TEXT REFERENCES person(id) ON DELETE CASCADE,
+  endpoint   TEXT,                          -- a device's, copied: its own row goes with the change
+  p256dh     TEXT,
+  auth       TEXT,
   at         TEXT NOT NULL
 );
 
@@ -270,7 +281,8 @@ CREATE TABLE idea_rename (                 -- who renamed which idea of the shar
   from_name   TEXT NOT NULL,
   to_name     TEXT NOT NULL,
   renamed_by  TEXT REFERENCES person(id) ON DELETE SET NULL,
-  renamed_at  TEXT NOT NULL
+  renamed_at  TEXT NOT NULL,
+  private_to  TEXT REFERENCES person(id) ON DELETE CASCADE -- made while the idea was only private rows': its maker's alone
 );
 
 CREATE TABLE book_link (                   -- candidate builds on a book (the "↳" links), with a reason

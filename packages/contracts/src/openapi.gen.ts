@@ -263,7 +263,7 @@ export interface paths {
             path?: never;
             cookie?: never;
         };
-        /** Admins: the log of changes to the household's people (who was added, approved, declined, renamed, given another role or removed, and recovery links made on the server), newest first, at most 200. A removed person's rows keep their name. Each change but a decline is also told to the other admins and the person (push kind people). */
+        /** Admins: the log of changes to the household's people (who was added, approved, declined, renamed, given another role or removed, and recovery links made on the server), newest first, 100 a page (`next`: the `before` of the next page). The first page also holds the latest 50 role changes, removals and recovery links of the filter, however many changes came after them. A removed person's rows keep their name. Each change but a decline is also told to the other admins and the person (push kind people). */
         get: operations["listPeopleChanges"];
         put?: never;
         post?: never;
@@ -1614,6 +1614,11 @@ export interface components {
             id: string;
             /** @description null once the person was removed */
             personId: string | null;
+            /**
+             * @description what happened (other: a change logged before kinds were)
+             * @enum {unknown}
+             */
+            kind: "added" | "approved" | "declined" | "role" | "name" | "handle" | "removed" | "recovery" | "other";
             /** @description their name when it happened */
             name: string;
             change: string;
@@ -3217,7 +3222,14 @@ export interface operations {
     };
     listPeopleChanges: {
         parameters: {
-            query?: never;
+            query?: {
+                /** @description a change's id (the last page's `next`): the changes older than it */
+                before?: string;
+                /** @description only this person's changes */
+                person?: string;
+                /** @description only this kind */
+                kind?: "added" | "approved" | "declined" | "role" | "name" | "handle" | "removed" | "recovery";
+            };
             header?: never;
             path?: never;
             cookie?: never;
@@ -3232,7 +3244,18 @@ export interface operations {
                 content: {
                     "application/json": {
                         changes: components["schemas"]["PersonChange"][];
+                        /** @description the `before` of the next page; null: none */
+                        next: string | null;
                     };
+                };
+            };
+            /** @description Not a kind, or not an id */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Error"];
                 };
             };
             401: components["responses"]["Unauthorized"];

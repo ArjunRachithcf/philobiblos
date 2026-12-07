@@ -5,7 +5,7 @@
 // it, kept whatever happens to the run): only that person sees its reason and decides it; for everyone else it does
 // not exist as a proposal (404, not 403: no hint that it is there). A decided private link still counts for scores (a
 // link between two books is the household's); others see a neutral reason in its place.
-import { hiddenIdeas } from './private-ideas';
+import { freeIdeaName, hiddenIdeas, shownName } from './private-ideas';
 import { and, desc, eq, inArray, ne } from 'drizzle-orm';
 import { alias } from 'drizzle-orm/sqlite-core';
 import { ulid } from 'ulid';
@@ -144,12 +144,18 @@ export function editIdea(db: Db, ideaId: string, body: unknown, by: string | nul
     // a shared name read as something else to the rest of the household.
     const name = typeof b.name === 'string' && b.name.length <= NAME_MAX ? plainName(b.name.replace(/[ \t]+/g, ' '), NAME_MAX) : null;
     if (!name) throw new KnowledgeError(400, `name: one line of 1 to ${NAME_MAX} characters`);
-    if (db.select().from(t.idea).where(and(eq(t.idea.name, name), ne(t.idea.id, ideaId))).get()) throw new KnowledgeError(409, 'another idea has that name: merge into it instead');
-    if (name === idea.name) return { id: ideaId, name };
-    // Logged as merges are (GET /ideas/renames): who renamed the household's idea, from what, and when.
+    // Only an idea the renamer can see takes the name from them (round 3): one hidden from them (someone else's private
+    // idea) neither refuses it nor shows; the renamed idea is then kept apart by a mark nobody sees (private-ideas.ts).
+    const same = db.select({ id: t.idea.id, name: t.idea.name }).from(t.idea).where(ne(t.idea.id, ideaId)).all().filter((i) => shownName(i.name) === name);
+    if (same.some((i) => !hidden.has(i.id))) throw new KnowledgeError(409, 'another idea has that name: merge into it instead');
+    if (name === shownName(idea.name)) return { id: ideaId, name };
+    const stored = same.length ? freeIdeaName(db, name) : name;
+    // Logged as merges are (GET /ideas/renames): who renamed the household's idea, from what, and when. A rename of an
+    // idea only private rows use is its maker's to see, then and later.
+    const priv = by && hiddenIdeas(db, '').has(ideaId) ? by : null;
     db.transaction((tx) => {
-      tx.update(t.idea).set({ name }).where(eq(t.idea.id, ideaId)).run();
-      tx.insert(t.ideaRename).values({ id: ulid(), ideaId, fromName: idea.name, toName: name, renamedBy: by, renamedAt: now.toISOString() }).run();
+      tx.update(t.idea).set({ name: stored }).where(eq(t.idea.id, ideaId)).run();
+      tx.insert(t.ideaRename).values({ id: ulid(), ideaId, fromName: idea.name, toName: stored, renamedBy: by, renamedAt: now.toISOString(), privateTo: priv }).run();
     });
     return { id: ideaId, name };
   }
@@ -163,7 +169,9 @@ export function editIdea(db: Db, ideaId: string, body: unknown, by: string | nul
     const repointed = tx.select({ id: t.idea.id }).from(t.idea).where(eq(t.idea.mergedInto, ideaId)).all().map((r) => r.id);
     tx.update(t.idea).set({ mergedInto: into.id }).where(eq(t.idea.mergedInto, ideaId)).run();
     tx.update(t.idea).set({ mergedInto: into.id }).where(eq(t.idea.id, ideaId)).run();
-    tx.insert(t.ideaMerge).values({ id: ulid(), ideaId, intoId: into.id, repointedJson: JSON.stringify(repointed), mergedBy: by, mergedAt: now.toISOString() }).run();
+    const everyonesHidden = hiddenIdeas(tx as unknown as Db, '');
+    const priv = by && (everyonesHidden.has(ideaId) || everyonesHidden.has(into.id)) ? by : null;
+    tx.insert(t.ideaMerge).values({ id: ulid(), ideaId, intoId: into.id, repointedJson: JSON.stringify(repointed), mergedBy: by, mergedAt: now.toISOString(), privateTo: priv }).run();
   });
   return { id: into.id, name: into.name };
 }
@@ -177,7 +185,7 @@ export function listMerges(db: Db, viewer = '') {
   return db.select({ m: t.ideaMerge, idea: a.name, into: b.name, by: who.name }).from(t.ideaMerge)
     .innerJoin(a, eq(a.id, t.ideaMerge.ideaId)).innerJoin(b, eq(b.id, t.ideaMerge.intoId)).leftJoin(who, eq(who.id, t.ideaMerge.mergedBy))
     .orderBy(desc(t.ideaMerge.mergedAt)).all()
-    .filter(({ m }) => !hidden.has(m.ideaId) && !hidden.has(m.intoId))
+    .filter(({ m }) => !hidden.has(m.ideaId) && !hidden.has(m.intoId) && (m.privateTo === null || m.privateTo === viewer))
     .map(({ m, idea, into, by }) => ({ id: m.id, idea: { id: m.ideaId, name: idea }, into: { id: m.intoId, name: into }, mergedBy: by ?? null, mergedAt: m.mergedAt, undone: m.undoneAt !== null }));
 }
 
@@ -187,7 +195,7 @@ export function listRenames(db: Db, viewer = '') {
   const hidden = hiddenIdeas(db, viewer);
   return db.select({ r: t.ideaRename, by: who.name }).from(t.ideaRename).leftJoin(who, eq(who.id, t.ideaRename.renamedBy))
     .orderBy(desc(t.ideaRename.renamedAt), desc(t.ideaRename.id)).all()
-    .filter(({ r }) => !hidden.has(r.ideaId)).slice(0, 200)
+    .filter(({ r }) => !hidden.has(r.ideaId) && (r.privateTo === null || r.privateTo === viewer)).slice(0, 200)
     .map(({ r, by }) => ({ id: r.id, idea: { id: r.ideaId }, from: r.fromName, to: r.toName, renamedBy: by ?? null, renamedAt: r.renamedAt }));
 }
 

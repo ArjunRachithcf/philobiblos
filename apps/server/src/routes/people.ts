@@ -2,7 +2,7 @@
 // HomersLab and arrive with each request, so the changes here answer 409, except deciding who waits (ADR 0011).
 // Waiting people (household/waiting.ts): admins list them, and approve or decline each with a fresh sign-in, in both
 // modes; at most WAITING_DECISIONS an admin in its window (429 past it). An unknown id and a member's get the same 404.
-import { listChanges, recordChange } from '../household/changes';
+import { CHANGE_KINDS, listChanges, recordChange, type PersonChangeKind } from '../household/changes';
 import { devicesOf, type PeopleNotice } from '../push/push';
 import type { FastifyInstance, FastifyReply, FastifyRequest } from 'fastify';
 import { and, count, eq } from 'drizzle-orm';
@@ -68,9 +68,9 @@ export type PeopleChanged = (o: PeopleNotice) => void;
 
 export async function peopleRoutes(app: FastifyInstance, cfg: Config, db: Db, notice?: PeopleChanged) {
   /** Logs a change and tells who should know; `devices`: the person's, taken before a change that ends them. */
-  const changed = (o: { personId: string; name: string; change: string; by: string; devices?: PeopleNotice['devices']; tell?: boolean }) => {
-    recordChange(db, { personId: o.personId, name: o.name, change: o.change, by: o.by });
-    if (o.tell !== false) notice?.({ personId: o.personId, by: o.by, devices: o.devices });
+  const changed = (o: { personId: string; name: string; changes: [PersonChangeKind, string][]; by: string; devices?: PeopleNotice['devices'] }) => {
+    for (const [kind, change] of o.changes) recordChange(db, { personId: o.personId, name: o.name, kind, change, by: o.by });
+    notice?.({ personId: o.personId, by: o.by, devices: o.devices });
   };
   const fail = (reply: FastifyReply, e: unknown) => {
     if (e instanceof HouseholdError) return reply.code(e.status).send({ error: e.message });
@@ -107,9 +107,12 @@ export async function peopleRoutes(app: FastifyInstance, cfg: Config, db: Db, no
   };
 
   // The log of changes to people, for the admins (gate round 2).
-  app.get('/people/changes', async (req, reply) => {
+  app.get<{ Querystring: { before?: string; person?: string; kind?: string } }>('/people/changes', async (req, reply) => {
     if (!requireAdmin(req, reply)) return;
-    return { changes: listChanges(db) };
+    const { before, person, kind } = req.query ?? {};
+    if (kind !== undefined && !(CHANGE_KINDS as readonly string[]).includes(kind)) return reply.code(400).send({ error: `kind: one of ${CHANGE_KINDS.join(', ')}` });
+    for (const v of [before, person]) if (v !== undefined && (typeof v !== 'string' || v.length > 64)) return reply.code(400).send({ error: 'before and person are ids' });
+    return listChanges(db, { before, personId: person, kind: kind as PersonChangeKind | undefined });
   });
 
   app.get('/people/waiting', async (req, reply) => {
@@ -149,7 +152,7 @@ export async function peopleRoutes(app: FastifyInstance, cfg: Config, db: Db, no
     }
     try {
       const p = approve(db, req.params.personId, (b.role as 'adult' | 'admin' | undefined) ?? 'adult', declinedKeyOf(cfg));
-      changed({ personId: p.id, name: p.name, change: `approved as ${p.role}`, by: req.caller!.personId });
+      changed({ personId: p.id, name: p.name, changes: [['approved', `approved as ${p.role}`]], by: req.caller!.personId });
       return view(db, p);
     } catch (e) { return fail(reply, e); }
   });
@@ -159,7 +162,7 @@ export async function peopleRoutes(app: FastifyInstance, cfg: Config, db: Db, no
     try {
       const name = getPerson(db, req.params.personId)?.name;
       decline(db, req.params.personId, declinedKeyOf(cfg));
-      if (name !== undefined) recordChange(db, { personId: req.params.personId, name, change: 'declined', by: req.caller!.personId });
+      if (name !== undefined) recordChange(db, { personId: req.params.personId, name, kind: 'declined', change: 'declined', by: req.caller!.personId });
       return reply.code(204).send();
     } catch (e) { return fail(reply, e); }
   });
@@ -208,7 +211,7 @@ export async function peopleRoutes(app: FastifyInstance, cfg: Config, db: Db, no
     if (typeof input === 'string') return reply.code(400).send({ error: input });
     try {
       const p = addPerson(db, input as PersonInput);
-      changed({ personId: p.id, name: p.name, change: `added as ${p.role}`, by: req.caller!.personId });
+      changed({ personId: p.id, name: p.name, changes: [['added', `added as ${p.role}`]], by: req.caller!.personId });
       return reply.code(201).send(view(db, p));
     } catch (e) { return fail(reply, e); }
   });
@@ -222,12 +225,12 @@ export async function peopleRoutes(app: FastifyInstance, cfg: Config, db: Db, no
       // Taken first: becoming a kid removes their devices, and they are still told of it, once.
       const devices = devicesOf(db, req.params.personId);
       const p = editPerson(db, req.params.personId, input);
-      const what = before ? [
-        ...(before.role !== p.role ? [`role ${before.role} → ${p.role}`] : []),
-        ...(before.name !== p.name ? [`name ${before.name} → ${p.name}`] : []),
-        ...(before.handle !== p.handle ? [`handle ${before.handle} → ${p.handle}`] : []),
+      const what: [PersonChangeKind, string][] = before ? [
+        ...(before.role !== p.role ? [['role', `role ${before.role} → ${p.role}`] as [PersonChangeKind, string]] : []),
+        ...(before.name !== p.name ? [['name', `name ${before.name} → ${p.name}`] as [PersonChangeKind, string]] : []),
+        ...(before.handle !== p.handle ? [['handle', `handle ${before.handle} → ${p.handle}`] as [PersonChangeKind, string]] : []),
       ] : [];
-      if (what.length) changed({ personId: p.id, name: p.name, change: what.join('; '), by: req.caller!.personId, devices: p.role === 'kid' ? devices : undefined });
+      if (what.length) changed({ personId: p.id, name: p.name, changes: what, by: req.caller!.personId, devices: p.role === 'kid' ? devices : undefined });
       return view(db, p);
     } catch (e) { return fail(reply, e); }
   });
@@ -239,7 +242,7 @@ export async function peopleRoutes(app: FastifyInstance, cfg: Config, db: Db, no
       const devices = devicesOf(db, req.params.personId);
       const { shares } = removePerson(db, req.params.personId, req.caller!.personId);
       removeShareFiles(cfg.dataDir, shares);
-      if (gone) changed({ personId: gone.id, name: gone.name, change: 'removed', by: req.caller!.personId, devices });
+      if (gone) changed({ personId: gone.id, name: gone.name, changes: [['removed', 'removed']], by: req.caller!.personId, devices });
       return reply.code(204).send();
     } catch (e) { return fail(reply, e); }
   });

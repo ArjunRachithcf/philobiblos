@@ -7,6 +7,7 @@
 //
 // A name the AI made up is only a proposal (idea_proposal): it becomes an idea, and joins the household's vocabulary
 // that later prompts carry, only when a person confirms it (confirmIdeaProposal).
+import { freeIdeaName, hiddenIdeas, shownName } from './private-ideas';
 import { and, eq } from 'drizzle-orm';
 import { ulid } from 'ulid';
 import type { Db } from '../db/open';
@@ -64,12 +65,21 @@ export function proposeFromImport(db: Db, imp: { id: string; importedBy: string 
   return n;
 }
 
-const norm = (s: string) => s.normalize('NFKC').toLowerCase().replace(/\s+/g, ' ').trim();
+const norm = (s: string) => shownName(s).normalize('NFKC').toLowerCase().replace(/\s+/g, ' ').trim();
 
-/** The idea of that name as it reads now (merges followed), or null: never a new one. */
-export function knownIdea(db: Db, name: string): string | null {
-  const hit = db.select().from(t.idea).all().find((i) => norm(i.name) === norm(name));
-  return hit ? hit.mergedInto ?? hit.id : null;
+/**
+ * The idea of that name as it reads now (merges followed), or null: never a new one. `forWhom`: whose rows will use it
+ * (a person for their private rows; '' for the household's): never an idea only someone else's private rows use, or
+ * whose merge leads there (round 3: a private confirmation joined another person's private idea by its name).
+ */
+export function knownIdea(db: Db, name: string, forWhom = ''): string | null {
+  const hidden = hiddenIdeas(db, forWhom);
+  for (const i of db.select().from(t.idea).all()) {
+    if (norm(i.name) !== norm(name)) continue;
+    const id = i.mergedInto ?? i.id;
+    if (!hidden.has(i.id) && !hidden.has(id)) return id;
+  }
+  return null;
 }
 
 /**
@@ -78,8 +88,8 @@ export function knownIdea(db: Db, name: string): string | null {
  */
 export function confirmIdeaProposal(db: Db, p: typeof t.ideaProposal.$inferSelect, layer: ProposedBookIdea['layer'], by: string, now: Date): string {
   return db.transaction((tx) => {
-    let ideaId = knownIdea(tx as unknown as Db, p.name);
-    if (!ideaId) { ideaId = ulid(); tx.insert(t.idea).values({ id: ideaId, name: p.name }).run(); }
+    let ideaId = knownIdea(tx as unknown as Db, p.name, p.privateTo ?? '');
+    if (!ideaId) { ideaId = ulid(); tx.insert(t.idea).values({ id: ideaId, name: freeIdeaName(tx as unknown as Db, p.name) }).run(); }
     const at = now.toISOString();
     const row = tx.select().from(t.bookIdea).where(and(eq(t.bookIdea.bookId, p.bookId), eq(t.bookIdea.ideaId, ideaId))).get();
     // A row of that idea private to someone else stays theirs to decide.

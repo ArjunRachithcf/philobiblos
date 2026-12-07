@@ -113,8 +113,12 @@ paths:
     get:
       tags: [household]
       operationId: listPeopleChanges
-      summary: 'Admins: the log of changes to the household''s people (who was added, approved, declined, renamed, given another role or removed, and recovery links made on the server), newest first, at most 200. A removed person''s rows keep their name. Each change but a decline is also told to the other admins and the person (push kind people).'
-      responses: { '401': { $ref: '#/components/responses/Unauthorized' }, '403': { $ref: '#/components/responses/Forbidden' }, '200': { description: OK, content: { application/json: { schema: { type: object, required: [changes], additionalProperties: false, properties: { changes: { type: array, maxItems: 200, items: { $ref: '#/components/schemas/PersonChange' } } } } } } } }
+      summary: 'Admins: the log of changes to the household''s people (who was added, approved, declined, renamed, given another role or removed, and recovery links made on the server), newest first, 100 a page (`next`: the `before` of the next page). The first page also holds the latest 50 role changes, removals and recovery links of the filter, however many changes came after them. A removed person''s rows keep their name. Each change but a decline is also told to the other admins and the person (push kind people).'
+      parameters:
+        - { name: before, in: query, required: false, schema: { type: string, maxLength: 64 }, description: 'a change''s id (the last page''s `next`): the changes older than it' }
+        - { name: person, in: query, required: false, schema: { type: string, maxLength: 64 }, description: 'only this person''s changes' }
+        - { name: kind, in: query, required: false, schema: { enum: [added, approved, declined, role, name, handle, removed, recovery] }, description: 'only this kind' }
+      responses: { '400': { description: 'Not a kind, or not an id', content: { application/json: { schema: { $ref: '#/components/schemas/Error' } } } }, '401': { $ref: '#/components/responses/Unauthorized' }, '403': { $ref: '#/components/responses/Forbidden' }, '200': { description: OK, content: { application/json: { schema: { type: object, required: [changes, next], additionalProperties: false, properties: { changes: { type: array, maxItems: 150, items: { $ref: '#/components/schemas/PersonChange' } }, next: { type: [string, 'null'], description: 'the `before` of the next page; null: none' } } } } } } }
   /people/home-networks:
     get:
       tags: [household]
@@ -632,11 +636,12 @@ components:
           items: { type: object, required: [code, digits], properties: { code: { type: string, pattern: '^[A-Z]{3}$' }, digits: { type: integer, minimum: 0 } } }
     PersonChange:
       type: object
-      required: [id, personId, name, change, by, at]
+      required: [id, personId, name, kind, change, by, at]
       additionalProperties: false
       properties:
         id: { type: string }
         personId: { type: [string, 'null'], description: 'null once the person was removed' }
+        kind: { enum: [added, approved, declined, role, name, handle, removed, recovery, other], description: 'what happened (other: a change logged before kinds were)' }
         name: { type: string, description: 'their name when it happened' }
         change: { type: string, maxLength: 300 }
         by: { type: [string, 'null'], description: 'the admin who made it (null: on the server, or since removed)' }

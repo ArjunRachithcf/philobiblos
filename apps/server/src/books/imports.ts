@@ -178,12 +178,12 @@ function propose(db: Db, imp: ImportRec, bookId: string, subjects: readonly stri
   const useful = usefulSubjects(subjects);
   for (const name of useful) {
     if (known.length >= PROPOSALS_PER_BOOK) break;
-    const ideaId = knownIdea(db, name);
+    const ideaId = knownIdea(db, name, imp.importedBy);
     if (ideaId && !known.some((k) => k.ideaId === ideaId)) known.push({ ideaId, layer: 'core', confidence: IMPORT_CONFIDENCE });
   }
   for (const name of useful) {
     if (known.length + fresh.length >= PROPOSALS_PER_BOOK) break;
-    if (!knownIdea(db, name)) fresh.push({ name, layer: 'core', confidence: IMPORT_CONFIDENCE });
+    if (!knownIdea(db, name, imp.importedBy)) fresh.push({ name, layer: 'core', confidence: IMPORT_CONFIDENCE });
   }
   const n = proposeFromImport(db, imp, bookId, known, fresh);
   db.update(t.importBook).set({ proposed: 1 }).where(and(eq(t.importBook.importId, imp.id), eq(t.importBook.bookId, bookId))).run();

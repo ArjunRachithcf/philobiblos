@@ -1,8 +1,9 @@
 -- The second security gate's fixes. person_change: the admins' log of changes to people. reading.hidden_takeaway: a
 -- takeaway kept aside while its person is a kid. session.legacy_cookie: only sessions made before the __Host- cookie may
 -- come under an old cookie name (every session that exists now). The backfill of 0033 counted only people with a passkey
--- as having enrolled; anyone who ever acted as themselves (a session, words they wrote, themes they picked, shares) or is
--- a kid now (whose passkeys becoming a kid removed) counts too, so no admin invite enrols a passkey as them.
+-- as having enrolled; anyone who ever acted as themselves (a session, words they wrote, takeaways, themes they picked,
+-- shares, imports, devices, Inbox decisions, saved filters, home networks, a first visit finished) or is a kid now
+-- (whose passkeys becoming a kid removed) counts too, so no admin invite enrols a passkey as them.
 CREATE TABLE `person_change` (
 	`id` text PRIMARY KEY NOT NULL,
 	`person_id` text,
@@ -23,4 +24,12 @@ UPDATE `person` SET `passkey_enrolled` = 1 WHERE `role` = 'kid'
   OR EXISTS (SELECT 1 FROM `sentence` WHERE `sentence`.`written_by` = `person`.`id`)
   OR EXISTS (SELECT 1 FROM `theme` WHERE `theme`.`picked_by` = `person`.`id`)
   OR EXISTS (SELECT 1 FROM `share` WHERE `share`.`person_id` = `person`.`id`)
-  OR EXISTS (SELECT 1 FROM `share_token` WHERE `share_token`.`person_id` = `person`.`id`);
+  OR EXISTS (SELECT 1 FROM `share_token` WHERE `share_token`.`person_id` = `person`.`id`)
+  OR EXISTS (SELECT 1 FROM `reading` WHERE `reading`.`person_id` = `person`.`id` AND (`reading`.`takeaway` IS NOT NULL OR `reading`.`hidden_takeaway` IS NOT NULL))
+  OR EXISTS (SELECT 1 FROM `book_import` WHERE `book_import`.`imported_by` = `person`.`id`)
+  OR EXISTS (SELECT 1 FROM `push_subscription` WHERE `push_subscription`.`person_id` = `person`.`id`)
+  OR EXISTS (SELECT 1 FROM `inbox_decision` WHERE `inbox_decision`.`person_id` = `person`.`id`)
+  OR EXISTS (SELECT 1 FROM `ai_run` WHERE `ai_run`.`takeaways_of` = `person`.`id`)
+  OR EXISTS (SELECT 1 FROM `saved_filter` WHERE `saved_filter`.`person_id` = `person`.`id`)
+  OR EXISTS (SELECT 1 FROM `home_network` WHERE `home_network`.`added_by` = `person`.`id`)
+  OR `first_visit_at` IS NOT NULL;

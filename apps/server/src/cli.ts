@@ -8,7 +8,7 @@
 import { createRecoveryLink } from './auth/invites';
 import { loadConfig } from './config';
 import { openDb } from './db/open';
-import { MediaUnavailable, runMediaJob } from './media/client';
+import { MediaUnavailable, noHoldAtStart, runMediaJob } from './media/client';
 import { recordChange } from './household/changes';
 import { household } from './household/people';
 import { notify, pushClient } from './push/push';
@@ -17,6 +17,8 @@ import { notify, pushClient } from './push/push';
 const PNG = Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAIAAACQd1PeAAAADElEQVR4nGNgYGAAAAAEAAH2FzhVAAAAAElFTkSuQmCC', 'base64');
 
 const [cmd, handle, ...rest] = process.argv.slice(2);
+// media-check hands over only its own input, nothing of a person's: no wait for a job of before its start.
+if (cmd === 'media-check') noHoldAtStart();
 if (cmd === 'media-check' && handle === 'video' && !rest.length) {
   (async () => {
     const chunks: Buffer[] = [];
@@ -47,7 +49,7 @@ if (cmd === 'media-check' && handle === 'video' && !rest.length) {
   const r = createRecoveryLink(db, cfg, handle, { force: rest[0] === '--force' });
   console.log(`A one-time link for ${handle} (24 hours) is in ${r.file}. Open it on the new device; it is removed once used.`);
   // Logged, and told to the admins and the person, as any change to people is (gate round 2).
-  recordChange(db, { personId: r.personId, name: r.name, change: 'recovery link made on the server', by: null });
+  recordChange(db, { personId: r.personId, name: r.name, kind: 'recovery', change: 'recovery link made on the server', by: null });
   const people = household(db).filter((p) => p.role === 'admin' || p.id === r.personId).map((p) => p.id);
   const told = await Promise.race([notify(db, cfg, pushClient(cfg), 'people', { people }), new Promise<null>((ok) => setTimeout(() => ok(null), 15_000).unref())]);
   if (!told || told.status !== 'done') console.log('The admins could not be notified; tell them yourself.');

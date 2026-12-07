@@ -325,6 +325,8 @@ export const ideaMerge = sqliteTable('idea_merge', {
   mergedAt: text('merged_at').notNull(),
   undoneBy: text('undone_by').references(() => person.id, { onDelete: 'set null' }),
   undoneAt: text('undone_at'),
+  /** Made while the idea was only someone's private rows': theirs alone to see in the log (round 3). */
+  privateTo: text('private_to').references(() => person.id, { onDelete: 'cascade' }),
 });
 
 // Renames of the shared vocabulary's ideas (gate fixes): who, when, from what to what, as merges are logged.
@@ -339,6 +341,22 @@ export const personChange = sqliteTable('person_change', {
   change: text('change').notNull(),
   byId: text('by_id').references(() => person.id, { onDelete: 'set null' }),
   at: text('at').notNull(),
+  /** added, approved, declined, role, name, handle, removed, recovery (round 3: the log's filter and its first page). */
+  kind: text('kind').notNull().default('other'),
+});
+
+/**
+ * The people notices waiting past the hourly limit (round 3: push/push.ts peopleNotifier), kept so a restart drops none:
+ * `p:<person id>` for a person to tell, `d:<device id>` for a device of a person made a kid or removed, copied because
+ * the device's own row goes with the change. Sent and deleted together, at the latest PEOPLE_PUSH.coalesceMs on.
+ */
+export const pendingNotice = sqliteTable('pending_notice', {
+  id: text('id').primaryKey(),
+  personId: text('person_id').references(() => person.id, { onDelete: 'cascade' }),
+  endpoint: text('endpoint'),
+  p256dh: text('p256dh'),
+  auth: text('auth'),
+  at: text('at').notNull(),
 });
 
 export const ideaRename = sqliteTable('idea_rename', {
@@ -348,6 +366,8 @@ export const ideaRename = sqliteTable('idea_rename', {
   toName: text('to_name').notNull(),
   renamedBy: text('renamed_by').references(() => person.id, { onDelete: 'set null' }),
   renamedAt: text('renamed_at').notNull(),
+  /** Made while the idea was only someone's private rows': theirs alone to see in the log (round 3). */
+  privateTo: text('private_to').references(() => person.id, { onDelete: 'cascade' }),
 });
 
 export const bookLink = sqliteTable('book_link', {
