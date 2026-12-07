@@ -11,7 +11,11 @@ export const MEDIA_CHECK_QUIET_MS = jobTimeoutMs('video.frames') + HOLD_MARGIN_M
 /** Null when media-check may run now; otherwise why not. A folder that cannot be read counts as busy. */
 export function mediaCheckBusy(workDir: string, now = Date.now()): string | null {
   let names: string[];
-  try { names = readdirSync(dirs(workDir).in); } catch { return null; } // no folder: the server has written nothing yet
+  try { names = readdirSync(dirs(workDir).in); } catch (e) {
+    // No folder: the server has written nothing yet. Any other failure (no permission, not a folder): busy.
+    if ((e as NodeJS.ErrnoException).code === 'ENOENT') return null;
+    return `media-check: the worker's in/ folder cannot be read (${(e as NodeJS.ErrnoException).code ?? 'error'}); not starting`;
+  }
   for (const n of names) {
     if (!n.endsWith('.json') || !JOB_ID.test(n.slice(0, -5))) continue;
     let at: number;

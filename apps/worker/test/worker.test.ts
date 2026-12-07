@@ -412,6 +412,9 @@ describe('the job folder', () => {
     expect(pidProblem(1, {})).toBeNull();
     expect(pidProblem(4242, {})).toMatch(/first process/);
     expect(pidProblem(4242, { PHILOBIBLOS_WORKER_ANY_PID: '1' })).toBeNull();
+    // In the image the test override counts for nothing (round 6).
+    expect(pidProblem(4242, { PHILOBIBLOS_WORKER_ANY_PID: '1', PHILOBIBLOS_IN_IMAGE: '1' })).toMatch(/first process/);
+    expect(pidProblem(1, { PHILOBIBLOS_IN_IMAGE: '1' })).toBeNull();
   });
 
   it('round 3: the worker refuses to run without --disable-sigusr1', () => {

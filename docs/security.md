@@ -224,19 +224,26 @@ An admin under HomersLab sees the waiting list with its buttons off and the reas
   are not known when the filter is set), so the child can still signal processes of its user: the worker's main
   process can be killed (a crash, which Docker restarts), never made to run code. A worker back from such a restart
   starts no job written more than 4 s before, so a late start never outruns the server's hold. Round 5: the worker
-  runs only as its container's first process (it refuses to start otherwise: no `--init`, no `init: true`), which no
+  runs only as its container's first process (it refuses to start otherwise: no `--init`, no `init: true`; the tests'
+  override, `PHILOBIBLOS_WORKER_ANY_PID`, counts for nothing in the image), which no
   stop signal from inside the container reaches, and nowrite also refuses SIGSTOP, SIGTSTP, SIGTTIN and SIGTTOU (a
   stopped worker would hold every later job) and prctl PR_SET_NAME and PR_SET_MM (a name or memory map the next child
   could read in `/proc`). The cost: a job that times out with a decoder still running leaves that decoder a zombie of
   the worker, so the worker restarts after it (Docker's back-off; jobs written meanwhile answer `timeout` and are
   tried again).
+- **A few bits pass from one child to the next** (round 6, accepted). The PID counter (the next child's pid) and the
+  container's cgroup counters (`cpu.stat`, `memory.peak`) change with what a child did and can be read by the next; a
+  seccomp filter cannot close them. Harmless while no child shares the worker with another owner's input: the hold
+  between owners and the 4 s age rule keep each child to its own owner's job.
 - **Memory pressure can stall the worker** (round 5, suspected). Under the container's memory limit the kernel may
   stall the worker's main process as well as the child; its time limits are wall-clock timers, so a stalled main kills
   the child late. The server's hold (the child's limit and 5 s from the job's writing) is not stretched by that: a
   stall long enough could let the next owner's job be written while a stalled child still runs. The worker's 768 MB,
   the child's heap limit and ffmpeg's address-space limit make it unlikely; it is not ruled out.
 - **`philobiblos media-check` is outside the server's hold** (round 5). It refuses to start while the server wrote a
-  job within a video's whole hold (65 s, `media/check-busy.ts`), so it never runs beside a person's job. Its own jobs
+  job within a video's whole hold (65 s, `media/check-busy.ts`; a folder it cannot read counts as busy), so it never
+  runs beside a person's job, except in the instant between its check and its first write: a job the server writes
+  then is not seen (check, then write; nothing locks the folder between the two). Its own jobs
   are not in the server's hold, though: a person's job can follow one of them at once. Its input is the command's own
   (a made-up image) or the admin's (a video on its standard input), so this matters only if an admin feeds it a hostile
   file.

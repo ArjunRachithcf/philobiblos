@@ -22,4 +22,9 @@ describe('gate round 5: media-check waits for the server\'s jobs', () => {
     expect(mediaCheckBusy(root)).toBeNull();
     expect(MEDIA_CHECK_QUIET_MS).toBe(65_000);
   });
+  it('a folder that cannot be read counts as busy; only a missing one does not (round 6)', () => {
+    const root = mkdtempSync(join(tmpdir(), 'gate5-media-'));
+    writeFileSync(join(root, 'in'), 'a file where the folder should be');
+    expect(mediaCheckBusy(root)).toMatch(/cannot be read \(ENOTDIR\)/);
+  });
 });

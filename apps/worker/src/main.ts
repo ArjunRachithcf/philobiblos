@@ -324,10 +324,11 @@ export function signalProblem(execArgv: readonly string[] = process.execArgv, no
 /**
  * The worker's main process must be the container's first (round 5): any other process of its user could otherwise be
  * its parent's equal, and a child that stopped it (SIGSTOP) would hold every later job; as PID 1 it takes no signal it
- * has no handler for, SIGSTOP and SIGKILL from inside included. `PHILOBIBLOS_WORKER_ANY_PID=1` is for tests only.
+ * has no handler for, SIGSTOP and SIGKILL from inside included. `PHILOBIBLOS_WORKER_ANY_PID=1` is for tests only: in
+ * the image (`PHILOBIBLOS_IN_IMAGE=1`, its Dockerfile's ENV) it is ignored, so no deployment can switch the check off.
  */
 export function pidProblem(pid = process.pid, env: Record<string, string | undefined> = process.env): string | null {
-  if (pid === 1 || env.PHILOBIBLOS_WORKER_ANY_PID === '1') return null;
+  if (pid === 1 || (env.PHILOBIBLOS_WORKER_ANY_PID === '1' && env.PHILOBIBLOS_IN_IMAGE !== '1')) return null;
   return `the media worker must be its container's first process (it is ${pid}): run it without an init (no --init, no init: true)`;
 }
 
