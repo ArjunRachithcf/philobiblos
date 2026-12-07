@@ -1,5 +1,5 @@
 // Opens (and migrates) the SQLite database.
-import { existsSync, mkdirSync } from 'node:fs';
+import { chmodSync, existsSync, mkdirSync } from 'node:fs';
 import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import Database from 'better-sqlite3';
@@ -21,8 +21,10 @@ export function migrationsDir(): string {
 
 /** `file` is a path or ':memory:'. */
 export function openDb(file: string): Db {
-  if (file !== ':memory:') mkdirSync(dirname(file), { recursive: true });
+  if (file !== ':memory:') mkdirSync(dirname(file), { recursive: true, mode: 0o700 });
   const client = new Database(file);
+  // The database is its user's alone, whatever the umask made it (the WAL and shared-memory files follow its mode).
+  if (file !== ':memory:') for (const f of [file, `${file}-wal`, `${file}-shm`]) { try { chmodSync(f, 0o600); } catch { /* not there yet */ } }
   client.pragma('journal_mode = WAL');
   client.pragma('foreign_keys = ON');
   const db = drizzle(client, { schema });

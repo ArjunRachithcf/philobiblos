@@ -9,3 +9,11 @@ data
 apps/web/.e2e-data
 apps/web/test-results
 apps/web/playwright-report
+# A household's own files never go into the image (gate fixes): its keys, the media folder, secrets, Ollama's models,
+# and its own bookshop connectors (household-connectors/, mounted at run time: never baked in as ones that ship).
+keys
+work
+.env*
+secrets
+ollama
+household-connectors

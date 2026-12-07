@@ -191,7 +191,9 @@ export async function joinRoutes(app: FastifyInstance, cfg: Config, db: Db, weba
     // The person to be: their id is the passkey's user handle. Nothing is stored until the passkey is enrolled.
     const personId = ulid();
     const { challenge, options } = await webauthn.registrationOptions({ userId: personId, userName: name, exclude: [] });
-    return answer(reply, start, 200, { challengeId: challenges.put({ challenge, kind: 'join', joinLinkId: link.id, tokenHash: hash, personId, name, ...(codeRequest ? { codeRequest } : {}) }), options });
+    const challengeId = challenges.put({ challenge, kind: 'join', joinLinkId: link.id, tokenHash: hash, personId, name, ...(codeRequest ? { codeRequest } : {}) }, Date.now(), addressKey(address(req) ?? req.socket.remoteAddress));
+    if (!challengeId) return answer(reply, start, 429, TOO_MANY);
+    return answer(reply, start, 200, { challengeId, options });
   });
 
   app.post<{ Body: { challengeId?: unknown; response?: unknown; label?: unknown } }>('/join/verify', pub, async (req, reply) => {

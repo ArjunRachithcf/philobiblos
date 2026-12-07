@@ -26,8 +26,9 @@ export interface Connector {
       confirm_phrases: Phrases;
       order_number_labels: Phrases;
     };
-    shop?: { online_order_subjects?: string[]; click_collect_subjects?: string[]; book_kinds: string[]; skip_kinds: string[]; by: string; ean_label: string };
-    invoice?: { subjects: string[]; unit: string; total_words: string[]; postage_words: string[] };
+    /** `senders`: when named, the only addresses its orders (or invoices) come from (gate fixes). */
+    shop?: { senders?: string[]; online_order_subjects?: string[]; click_collect_subjects?: string[]; book_kinds: string[]; skip_kinds: string[]; by: string; ean_label: string };
+    invoice?: { senders?: string[]; subjects: string[]; unit: string; total_words: string[]; postage_words: string[] };
   };
   order?: { to: string };
   prices?: SearchTiles | { kind: 'jsonld'; url: string };

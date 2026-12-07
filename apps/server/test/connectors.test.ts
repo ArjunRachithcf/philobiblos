@@ -467,8 +467,11 @@ describe('a connector counts only once an admin enabled it, for the file they re
     expect(await v(await signed(message(), 'evil.example', evil), ['evil.example'])).toMatchObject({ accepted: false });
     expect(await v(await sealed(message(), 'forwarder.example', 'mx.forwarder.example; dkim=pass header.d=evil.example header.s=mail'), ['evil.example'])).toMatchObject({ accepted: false, via: null });
     // A signer under the shop's own domain is aligned (relaxed), and the reason says which signature the forwarder saw pass.
-    expect(await v(await sealed(message(), 'forwarder.example', 'mx.forwarder.example; dkim=pass header.d=mail.quillmere.example header.s=mail'), ['mail.quillmere.example']))
+    expect(await v(await sealed(await signed(message(), 'mail.quillmere.example'), 'forwarder.example', 'mx.forwarder.example; dkim=pass header.d=mail.quillmere.example header.s=mail'), ['mail.quillmere.example']))
       .toMatchObject({ accepted: true, via: 'arc', reason: 'arc=pass by forwarder.example, which saw dkim=pass for mail.quillmere.example' });
+    // The gate's ARC rule: the shop's own signature must be in the mail, covering what Philobiblos reads.
+    expect(await v(await sealed(message(), 'forwarder.example', 'mx.forwarder.example; dkim=pass header.d=mail.quillmere.example header.s=mail'), ['mail.quillmere.example']))
+      .toMatchObject({ accepted: false, reason: expect.stringMatching(/no signature of mail\.quillmere\.example/) });
   });
 
   it('the parsers read a mail with its own connector\'s words: another shop\'s subjects and senders mean nothing to it', () => {

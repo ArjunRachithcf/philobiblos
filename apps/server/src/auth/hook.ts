@@ -83,7 +83,7 @@ export function authHook(cfg: Config, db: Db, o: AuthHookOptions = {}) {
     if (mode === 'public') return;
 
     if (cfg.mode === 'homerslab') {
-      const identity = resolveIdentity(cfg, req.socket.remoteAddress, req.headers);
+      const identity = resolveIdentity(cfg, req.socket.remoteAddress, req.headers, req.raw.rawHeaders);
       if (identity) {
         if (!identity.role) return reply.code(403).send({ error: 'not allowed' });
         // With the household's mail-domain rule (household/edge-mail.ts, slice 4b).

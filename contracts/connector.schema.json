@@ -42,7 +42,7 @@
         "invoice": ["reply", "summary", "unavailable"]
       },
       "properties": {
-        "domains": { "description": "The From (and Sender) domains, exact: no subdomain counts unless it is listed.", "$ref": "#/$defs/hosts" },
+        "domains": { "description": "The From (and Sender) domains, exact: no subdomain counts unless it is listed. Never a public mail provider's (mail-providers/public-domains.txt), where anyone has an address.", "$ref": "#/$defs/hosts" },
         "dkim_domains": { "description": "The signing domains whose DKIM counts, exact (default: domains).", "$ref": "#/$defs/hosts" },
         "markup": { "description": "Whether schema.org Order and Invoice markup (JSON-LD) in its signed mail counts (default false): read for a mail none of its own layouts recognises.", "type": "boolean" },
         "reply": {
@@ -87,6 +87,7 @@
           "additionalProperties": false,
           "required": ["book_kinds", "skip_kinds", "by", "ean_label"],
           "properties": {
+            "senders": { "description": "Optional: the only addresses its web order and click & collect mails come from, each at one of its mail domains. Named, a mail from any other address of the shop is not an order.", "type": "array", "minItems": 1, "maxItems": 8, "uniqueItems": true, "items": { "$ref": "#/$defs/email" } },
             "online_order_subjects": { "$ref": "#/$defs/subjects" },
             "click_collect_subjects": { "$ref": "#/$defs/subjects" },
             "book_kinds": { "$ref": "#/$defs/kinds" },
@@ -101,6 +102,7 @@
           "additionalProperties": false,
           "required": ["subjects", "unit", "total_words", "postage_words"],
           "properties": {
+            "senders": { "description": "Optional: the only addresses its invoices come from, each at one of its mail domains. Named, a mail from any other address of the shop is not an invoice (markup's included).", "type": "array", "minItems": 1, "maxItems": 8, "uniqueItems": true, "items": { "$ref": "#/$defs/email" } },
             "subjects": { "$ref": "#/$defs/subjects" },
             "unit": { "$ref": "#/$defs/word" },
             "total_words": { "$ref": "#/$defs/words" },

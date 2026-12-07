@@ -196,6 +196,19 @@ export function isHop(s: Surroundings, address: string | null | undefined): bool
   return !s.known || s.hops.includes(a) || inRanges(s.onLink, a);
 }
 
+/**
+ * Under HomersLab: why PHILOBIBLOS_TRUSTED_PROXY cannot be the edge here, or null. Loopback, or (in a container) a default
+ * next hop, is not the edge: everything a port forwarder or the host's own NAT passes on arrives from it, so whoever
+ * reaches the published port would speak with the edge's voice. main.ts refuses to start with it.
+ */
+export function edgeHopProblem(s: Surroundings, proxy: Cidr[] | null): string | null {
+  if (!proxy || proxy.length !== 1) return null;
+  const a = proxy[0]!.network;
+  if (inRanges(LOOPBACK, a)) return `PHILOBIBLOS_TRUSTED_PROXY ${a} is loopback: under HomersLab it must be the edge's own address, never one every local connection has`;
+  if (s.container && s.hops.includes(a)) return `PHILOBIBLOS_TRUSTED_PROXY ${a} is this container's default gateway: under HomersLab it must be the edge's own address, never the gateway every forwarded connection comes from`;
+  return null;
+}
+
 /** Why a range cannot be a home network here, or null: loopback, or (in a container) one of its networks or next hops. */
 export function rangeProblem(s: Surroundings, c: Cidr): string | null {
   if (LOOPBACK.some((l) => overlaps(l, c))) return `${c.cidr} is loopback: every visitor a proxy on this machine forwards would count as home`;

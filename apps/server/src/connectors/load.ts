@@ -3,7 +3,8 @@
 // - each a plain file of at most 64 KB in a plain folder (a symbolic link is refused: a connector names no other file);
 // - YAML with no aliases, no tags, no duplicate keys; then contracts/connector.schema.json, which refuses every key it
 //   does not name (so no file can carry a setting the core does not have, such as unsigned mail or a private host);
-// - then what a schema cannot say: the id is its folder's name, a quote sender is at one of its own mail domains, a
+// - then what a schema cannot say: the id is its folder's name, no mail domain is a public mail provider's
+//   (mail-providers/public-domains.txt), a sender (quotes, orders, invoices) is at one of its own mail domains, a
 //   signing domain is aligned with one of them, its currency is one this server knows, a subject template has words
 //   around its number, a price URL's host is exact and its query is the only thing filled.
 // Read once means a file edited on disk shows as changed (and counts for nothing) only after a restart; its bytes are
@@ -20,6 +21,9 @@ import { checkConnectorShape, priceAsks, priceUrlShape, type Connector } from '@
 import { relaxedAligned } from '../net/domains';
 import { fold } from './text';
 import { currencyDigits, validCurrency } from '../household/currency';
+import { fileURLToPath } from 'node:url';
+import { resolveEnv } from '@philobiblos/contracts/env';
+import { readPublicMailDomains } from '../config';
 
 export const CONNECTOR_LIMITS = { fileBytes: 64 * 1024, perFolder: 64 } as const;
 export const CONNECTOR_FILE = 'connector.yaml';
@@ -43,8 +47,21 @@ export const registry = (all: LoadedConnector[]): Registry => ({ all, get: (id) 
 
 const domainOf = (address: string) => address.slice(address.lastIndexOf('@') + 1);
 
+/**
+ * The public mail providers' domains (mail-providers/public-domains.txt, data; PHILOBIBLOS_PUBLIC_MAIL_DOMAINS_FILE),
+ * read once. A connector's mail domain can never be one: anyone has an address there, and the provider signs every
+ * account's mail with its own domain. null when the list cannot be read (then no connector with mail is sound).
+ */
+let shippedProviders: ReadonlySet<string> | null | undefined;
+export function publicProviders(): ReadonlySet<string> | null {
+  if (shippedProviders === undefined) {
+    try { shippedProviders = readPublicMailDomains(resolveEnv().PHILOBIBLOS_PUBLIC_MAIL_DOMAINS_FILE || fileURLToPath(new URL('../../../../mail-providers/public-domains.txt', import.meta.url))); } catch { shippedProviders = null; }
+  }
+  return shippedProviders;
+}
+
 /** What the schema cannot check. Null when the connector is sound. */
-export function soundness(c: Connector, folder: string): string | null {
+export function soundness(c: Connector, folder: string, providers: ReadonlySet<string> | null = publicProviders()): string | null {
   if (c.id !== folder) return `its id (${c.id}) is not its folder's name`;
   // Its amounts are read as the household's (household/money.ts): a code no screen can write is no currency.
   if (!validCurrency(c.locale.currency)) return `its currency ${c.locale.currency} is not an ISO 4217 code this server knows`;
@@ -52,7 +69,10 @@ export function soundness(c: Connector, folder: string): string | null {
   if (currencyDigits(c.locale.currency) > 2 && !c.money.decimal) return `its currency ${c.locale.currency} has three decimals: money.decimal must say its decimal mark`;
   if (c.money.decimal && c.money.groups?.includes(c.money.decimal)) return `its decimal mark ${c.money.decimal} is also one of its money.groups`;
   if (c.mail) {
-    for (const s of c.mail.quote?.senders ?? []) if (!c.mail.domains.includes(domainOf(s))) return `the quote sender ${s} is not at one of its mail domains`;
+    // Never a public mail provider's domain (the shipped list): any account there would be the shop.
+    if (!providers) return 'the list of public mail providers (PHILOBIBLOS_PUBLIC_MAIL_DOMAINS_FILE) cannot be read, so its mail domains cannot be checked';
+    for (const d of [...c.mail.domains, ...(c.mail.dkim_domains ?? [])]) if (providers.has(d)) return `${d} is a public mail provider's domain, where anyone has an address: a shop's mail domain must be its own`;
+    for (const s of [...(c.mail.quote?.senders ?? []), ...(c.mail.shop?.senders ?? []), ...(c.mail.invoice?.senders ?? [])]) if (!c.mail.domains.includes(domainOf(s))) return `the sender ${s} is not at one of its mail domains`;
     // A signer aligned with none of its From domains could never count (verify.ts): Settings must not show it as one.
     for (const d of c.mail.dkim_domains ?? []) if (!c.mail.domains.some((m) => relaxedAligned(d, m))) return `the signing domain ${d} is not aligned with any of its mail domains`;
     for (const t of [...(c.mail.shop?.online_order_subjects ?? []), ...(c.mail.shop?.click_collect_subjects ?? []), ...(c.mail.invoice?.subjects ?? [])]) {

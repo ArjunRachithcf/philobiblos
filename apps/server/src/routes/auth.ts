@@ -13,10 +13,14 @@ import { anyPerson, lapseWaiting } from '../household/waiting';
 import { arriveFromEdge } from '../household/edge-mail';
 import { hasLapsed } from '../household/waiting-rows';
 import { resolveIdentity } from '../identity';
+import { clientKey } from '../net/proxy';
 
 const limited = { auth: 'public' as const, rateLimit: { max: 20, timeWindow: '1 minute' } };
 
 export async function authRoutes(app: FastifyInstance, cfg: Config, db: Db, webauthn: WebAuthn, challenges: Challenges, joined?: () => void) {
+  // Who a sign-in step is for, for the challenge store's per-client cap (auth/webauthn.ts Challenges).
+  const client = (req: FastifyRequest) => clientKey(cfg.trustedProxy, req.socket.remoteAddress, req.headers['x-forwarded-for']);
+  const full = (reply: FastifyReply) => reply.code(429).send({ error: 'too many sign-in steps are waiting: try again in a few minutes' });
   const standaloneOnly = (reply: FastifyReply) => {
     if (cfg.mode === 'standalone') return true;
     void reply.code(404).send({ error: 'Homeward signs people in' });
@@ -38,7 +42,7 @@ export async function authRoutes(app: FastifyInstance, cfg: Config, db: Db, weba
       const personId = requestSession(db, req, reply)?.personId;
       p = personId ? anyPerson(db, personId) ?? null : null;
     } else {
-      const id = resolveIdentity(cfg, req.socket.remoteAddress, req.headers);
+      const id = resolveIdentity(cfg, req.socket.remoteAddress, req.headers, req.raw.rawHeaders);
       const a = id?.role ? arriveFromEdge(cfg, db, { ...id, role: id.role }) : null;
       if ((a?.kind === 'waiting' && a.joined) || (a?.kind === 'member' && a.admitted)) joined?.();
       if (a?.kind === 'waiting') return { ...base, signedIn: true, waiting: true, ...(a.person ? { person: view(db, a.person) } : {}) };
@@ -56,14 +60,18 @@ export async function authRoutes(app: FastifyInstance, cfg: Config, db: Db, weba
       const name = typeof req.body?.name === 'string' ? req.body.name.trim().slice(0, 60) : '';
       if (!name) return reply.code(400).send({ error: 'a name is needed' });
       const { challenge, options } = await webauthn.registrationOptions({ userId: `setup:${invite.id}`, userName: name, exclude: [] });
-      return { challengeId: challenges.put({ challenge, kind: 'enrol', inviteId: invite.id, name }), options, person: { name } };
+      const challengeId = challenges.put({ challenge, kind: 'enrol', inviteId: invite.id, name }, Date.now(), client(req));
+      if (!challengeId) return full(reply);
+      return { challengeId, options, person: { name } };
     }
     const p = invite.personId ? getPerson(db, invite.personId) : undefined;
     if (!p || p.role === 'kid') return reply.code(401).send({ error: 'this link is unknown, used or expired' });
     const exclude = db.select().from(t.passkey).where(eq(t.passkey.personId, p.id)).all()
       .map((k) => ({ id: k.id, publicKey: k.publicKey, counter: k.counter, transports: JSON.parse(k.transportsJson) as string[] }));
     const { challenge, options } = await webauthn.registrationOptions({ userId: p.id, userName: p.name, exclude });
-    return { challengeId: challenges.put({ challenge, kind: 'enrol', inviteId: invite.id }), options, person: { name: p.name } };
+    const challengeId = challenges.put({ challenge, kind: 'enrol', inviteId: invite.id }, Date.now(), client(req));
+    if (!challengeId) return full(reply);
+    return { challengeId, options, person: { name: p.name } };
   });
 
   app.post<{ Body: { challengeId?: unknown; response?: unknown; label?: unknown } }>('/auth/enrol/verify', { config: limited }, async (req, reply) => {
@@ -123,10 +131,12 @@ export async function authRoutes(app: FastifyInstance, cfg: Config, db: Db, weba
     return signIn(req, reply, personId, cred.id);
   });
 
-  app.post('/auth/sign-in/options', { config: limited }, async (_req, reply) => {
+  app.post('/auth/sign-in/options', { config: limited }, async (req, reply) => {
     if (!standaloneOnly(reply)) return;
     const { challenge, options } = await webauthn.authenticationOptions();
-    return { challengeId: challenges.put({ challenge, kind: 'sign-in' }), options };
+    const challengeId = challenges.put({ challenge, kind: 'sign-in' }, Date.now(), client(req));
+    if (!challengeId) return full(reply);
+    return { challengeId, options };
   });
 
   app.post<{ Body: { challengeId?: unknown; response?: unknown } }>('/auth/sign-in/verify', { config: limited }, async (req, reply) => {

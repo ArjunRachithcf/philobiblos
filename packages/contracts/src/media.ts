@@ -11,7 +11,7 @@
 //
 // No code, no paths from outside and no network cross the folder: kinds are a fixed list, and names are the job id
 // the server made. Pure: node:fs and node:path only, so both sides import it.
-import { chmodSync, closeSync, constants, fstatSync, lstatSync, mkdirSync, openSync, readSync, renameSync, writeSync } from 'node:fs';
+import { chmodSync, closeSync, constants, fchmodSync, fstatSync, lstatSync, mkdirSync, openSync, readSync, renameSync, writeSync } from 'node:fs';
 import { join } from 'node:path';
 
 export const MEDIA_KINDS = ['image.reencode', 'pdf.text', 'video.frames'] as const;
@@ -141,6 +141,8 @@ export function writeAtomic(path: string, data: string | Uint8Array, mode = 0o64
   const tmp = join(path, '..', `.w-${process.pid}-${Date.now()}-${Math.random().toString(36).slice(2)}`);
   const fd = openSync(tmp, constants.O_WRONLY | constants.O_CREAT | constants.O_EXCL | constants.O_NOFOLLOW, mode);
   try {
+    // The mode exactly, whatever the umask (the server runs with 077; the other side reads these through the group).
+    fchmodSync(fd, mode);
     const b = typeof data === 'string' ? Buffer.from(data) : data;
     for (let off = 0; off < b.length;) off += writeSync(fd, b, off);
   } finally { closeSync(fd); }

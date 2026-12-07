@@ -111,9 +111,12 @@ A connector pull request, step by step:
    nowhere in the core, and `connectors.test.ts` that the schema still refuses every key it does not name, at every
    depth: a pull request that needs a change outside `connectors/<id>/` is not a connector pull request.
 
-For a shop only your household uses, put the folder in your own `PHILOBIBLOS_CONNECTORS_DIR` instead (in Docker:
-mount it read-only, e.g. `./connectors:/connectors:ro,Z`, and set `PHILOBIBLOS_CONNECTORS_DIR=/connectors`). Its id
-may not be one that ships.
+For a shop only your household uses, put the folder in your own `PHILOBIBLOS_CONNECTORS_DIR` instead (in Docker: a
+folder of its own, never the repository's `connectors/`, which a rebuild bakes into the image as connectors that ship;
+mount it read-only, e.g. `./household-connectors:/connectors:ro,Z`, and set `PHILOBIBLOS_CONNECTORS_DIR=/connectors`).
+Its id may not be one that ships. Its mail domains can never be a public mail provider's (`mail-providers/public-domains.txt`:
+anyone has an address there), and it may name the only addresses its orders and invoices come from (`mail.shop.senders`,
+`mail.invoice.senders`, each at one of its mail domains): then mail from the shop's other addresses is neither.
 
 ### What a connector holds
 
@@ -136,8 +139,8 @@ mail:
   quote: { senders: [...], labels: { author: [...], title: [...], isbn: [...], price: [...], delivery: [...] },
            confirm_phrases: [...], order_number_labels: [...] }
   shop: { online_order_subjects: ['… ({number})'], click_collect_subjects: [...], book_kinds: [...], skip_kinds: [...],
-          by: von, ean_label: EAN }
-  invoice: { subjects: ['… Nr. {number}'], unit: ST, total_words: [...], postage_words: [...] }
+          by: von, ean_label: EAN }        # optional senders: [...]: the only addresses its orders come from
+  invoice: { subjects: ['… Nr. {number}'], unit: ST, total_words: [...], postage_words: [...] }   # optional senders: [...]
 order: { to: orders@quillmere.example }
 prices:
   kind: search_tiles

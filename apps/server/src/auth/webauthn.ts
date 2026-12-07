@@ -1,5 +1,6 @@
 // Passkeys (ADR 0010) with @simplewebauthn/server: discoverable credentials, user verification required at enrolment
-// and at every sign-in, no attestation. Challenges live in memory for 5 minutes and are used once.
+// and at every sign-in, no attestation. Challenges live in memory for 5 minutes, are used once, and are capped per
+// client and per store (Challenges), never evicted.
 import {
   generateAuthenticationOptions, generateRegistrationOptions, verifyAuthenticationResponse, verifyRegistrationResponse,
   type AuthenticationResponseJSON, type AuthenticatorTransport, type RegistrationResponseJSON,
@@ -93,27 +94,46 @@ export interface Pending {
   codeRequest?: string;
 }
 
-/** One-time challenges, 5 minutes, at most 1000 waiting (the oldest go first). */
+/** How many sign-in steps may wait at once: in all, per store, and per client (an address, an IPv6 /64). */
+export const CHALLENGE_LIMITS = { max: 1000, perClient: 20 } as const;
+
+/**
+ * One-time challenges, 5 minutes. Two stores apart, so sign-ins and enrolments (invites, join links) never push each
+ * other out: 'sign-in', and 'enrol' with 'join'. Each holds at most `max` waiting, and each client (`put`'s `client`,
+ * routes key it by net/proxy.ts addressKey) at most `perClient`; past either, `put` refuses (null: the route answers 429)
+ * and nothing waiting is ever dropped for a newcomer, so a flood from many addresses cannot evict someone's step.
+ */
 export class Challenges {
-  private readonly m = new Map<string, Pending>();
-  constructor(private readonly ttlMs = 5 * 60_000, private readonly max = 1000) {}
-  put(p: Omit<Pending, 'expires'>, now = Date.now()): string {
-    for (const [k, v] of this.m) if (v.expires <= now) this.m.delete(k);
-    while (this.m.size >= this.max) this.m.delete(this.m.keys().next().value!);
+  private readonly stores = { signIn: new Map<string, Pending & { client: string }>(), enrol: new Map<string, Pending & { client: string }>() };
+  constructor(private readonly ttlMs = 5 * 60_000, private readonly max: number = CHALLENGE_LIMITS.max, private readonly perClient: number = CHALLENGE_LIMITS.perClient) {}
+  private storeOf(kind: Pending['kind']) { return kind === 'sign-in' ? this.stores.signIn : this.stores.enrol; }
+  /** A new step's id, or null when its store or this client has too many waiting. */
+  put(p: Omit<Pending, 'expires'>, now = Date.now(), client = ''): string | null {
+    const m = this.storeOf(p.kind);
+    for (const [k, v] of m) if (v.expires <= now) m.delete(k);
+    if (m.size >= this.max) return null;
+    let mine = 0;
+    for (const v of m.values()) if (v.client === client && ++mine >= this.perClient) return null;
     const id = randomBytes(18).toString('base64url');
-    this.m.set(id, { ...p, expires: now + this.ttlMs });
+    m.set(id, { ...p, client, expires: now + this.ttlMs });
     return id;
+  }
+  private find(id: string): { m: Map<string, Pending & { client: string }>; p: Pending } | null {
+    for (const m of [this.stores.signIn, this.stores.enrol]) { const p = m.get(id); if (p) return { m, p }; }
+    return null;
   }
   /** The step, left in place (a rate limit reads its link before deciding whether to take it). */
   peek(id: unknown, kind: Pending['kind'], now = Date.now()): Pending | null {
     if (typeof id !== 'string') return null;
-    const p = this.m.get(id);
-    return p && p.kind === kind && p.expires > now ? p : null;
+    const f = this.find(id);
+    return f && f.p.kind === kind && f.p.expires > now ? f.p : null;
   }
+  /** The step, used once: taken whatever its kind (a wrong kind spends it too). */
   take(id: unknown, kind: Pending['kind'], now = Date.now()): Pending | null {
     if (typeof id !== 'string') return null;
-    const p = this.m.get(id);
-    this.m.delete(id);
-    return p && p.kind === kind && p.expires > now ? p : null;
+    const f = this.find(id);
+    if (!f) return null;
+    f.m.delete(id);
+    return f.p.kind === kind && f.p.expires > now ? f.p : null;
   }
 }

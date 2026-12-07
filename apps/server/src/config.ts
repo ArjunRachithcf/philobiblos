@@ -176,9 +176,13 @@ export function loadConfig(given: NodeJS.ProcessEnv = process.env): Config {
   // Under HomersLab it names who may send X-HomersLab-Person: the edge's one address, never a range a neighbour is in.
   if (mode === 'homerslab' && !edgeAddress(trustedProxy)) throw new Error('PHILOBIBLOS_TRUSTED_PROXY must be the edge\'s one address in homerslab mode (no range, no list)');
   const origin = parseOrigin(env.PHILOBIBLOS_ORIGIN ?? `http://localhost:${port}`);
-  const smtp = parseSmtp(env);
+  const egress = env.PHILOBIBLOS_EGRESS !== 'off';
+  const parsedSmtp = parseSmtp(env);
   // Join codes are standalone's: under HomersLab the verified address comes from the edge (slice 4b), and nothing sends mail.
-  if (mode === 'homerslab' && smtp) throw new Error('PHILOBIBLOS_SMTP_* is for standalone join codes only: leave it out in homerslab mode');
+  if (mode === 'homerslab' && parsedSmtp) throw new Error('PHILOBIBLOS_SMTP_* is for standalone join codes only: leave it out in homerslab mode');
+  // PHILOBIBLOS_EGRESS=off: nothing leaves, mail neither. SMTP then counts as unset (no code is sent, the mail-domain rule
+  // is not offered), whatever PHILOBIBLOS_SMTP_* says.
+  const smtp = egress ? parsedSmtp : null;
   return {
     mode,
     dataDir,
@@ -200,7 +204,7 @@ export function loadConfig(given: NodeJS.ProcessEnv = process.env): Config {
       : env.PHILOBIBLOS_SEALING_KEY_FILE ? { file: env.PHILOBIBLOS_SEALING_KEY_FILE, create: false }
       : mode === 'standalone' ? { file: join(resolve(env.PHILOBIBLOS_KEYS_DIR ?? './keys'), 'sealing.key'), create: true } : null,
     workDir: env.PHILOBIBLOS_WORK_DIR ? resolve(env.PHILOBIBLOS_WORK_DIR) : null,
-    egress: env.PHILOBIBLOS_EGRESS !== 'off',
+    egress,
     ollamaUrl: env.OLLAMA_URL ? parseOllama(env.OLLAMA_URL) : null,
     imap: parseImap(env),
     mailRecipients: (env.PHILOBIBLOS_MAIL_RECIPIENTS ?? '').split(',').map((d) => d.trim().toLowerCase()).filter((d) => /^[^@\s]+@[^@\s]+$/.test(d)),

@@ -20,6 +20,7 @@ import { libraryRoutes } from './routes/library';
 import { peopleRoutes } from './routes/people';
 import { joinRoutes } from './routes/join';
 import { readSurroundings, type Surroundings } from './net/networks';
+import { clientKey } from './net/proxy';
 import { lapseWaiting } from './household/waiting';
 import { codeMail, pruneCodes } from './household/join-code';
 import { stubRoutes } from './routes/stubs';
@@ -110,7 +111,9 @@ export async function buildApp(cfg: Config, db: Db, opts: AppOptions = {}): Prom
   });
   await app.register(fastifyMultipart, { limits: { ...SHARE_LIMITS, ...opts.shareLimits } });
   await app.register(fastifyCookie);
-  await app.register(fastifyRateLimit, { global: false });
+  // Per client (net/proxy.ts clientKey: the forwarded address only from PHILOBIBLOS_TRUSTED_PROXY, an IPv6 address by its
+  // /64), never Fastify's req.ip: each address its own budget, and a forged X-Forwarded-For from anywhere else is ignored.
+  await app.register(fastifyRateLimit, { global: false, keyGenerator: (req) => clientKey(cfg.trustedProxy, req.socket.remoteAddress, req.headers['x-forwarded-for']) });
   const webauthn = opts.webauthn ?? simpleWebAuthn(cfg);
   // The one HTTP client (ADR 0009) for the book jobs: the manifest's hosts, and the price hosts of the bookshop
   // connectors enabled at the moment of each request (none otherwise). The AI's calls have their own clients, one

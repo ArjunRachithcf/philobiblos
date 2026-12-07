@@ -87,10 +87,11 @@ while IFS= read -r line; do env_args+=(-e "$line"); done < <(
 port2=$((port + 1))
 # PHILOBIBLOS_EDGE_IDENTITY, PHILOBIBLOS_TRUSTED_PROXY and PHILOBIBLOS_ORIGIN are HomersLab's to give; stand-ins here. The
 # identity contract is the one the manifest asks (HomersLab sets it so): on homerslab-v2 the image also reads its list of
-# public mail providers (the mail-domain rule, philobiblos#34 slice 4b).
+# public mail providers (the mail-domain rule, philobiblos#34 slice 4b). The edge's stand-in is a documentation address:
+# loopback, or the container's gateway, is refused at start (net/networks.ts edgeHopProblem).
 edge="$(awk '/^  edge:/{print $2}' contracts/homerslab-app.yaml)"
 [ -n "$edge" ] || { echo "no identity.edge in the manifest" >&2; exit 1; }
-docker run -d --name "$hl" "${env_args[@]}" -e PHILOBIBLOS_EDGE_IDENTITY="$edge" -e PHILOBIBLOS_TRUSTED_PROXY=127.0.0.1 -e PHILOBIBLOS_ORIGIN=https://philobiblos.example.org \
+docker run -d --name "$hl" "${env_args[@]}" -e PHILOBIBLOS_EDGE_IDENTITY="$edge" -e PHILOBIBLOS_TRUSTED_PROXY=192.0.2.10 -e PHILOBIBLOS_ORIGIN=https://philobiblos.example.org \
   --read-only --tmpfs /tmp --cap-drop ALL --security-opt no-new-privileges:true \
   -v "$hl-data:/data" -p "127.0.0.1:$port2:8080" "$tag" >/dev/null
 wait_health "http://127.0.0.1:$port2/api/health" homerslab
