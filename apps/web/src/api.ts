@@ -11,6 +11,7 @@ export type PersonPatch = components['schemas']['PersonPatch'];
 export type WaitingPerson = components['schemas']['WaitingPerson'];
 export type JoinLink = components['schemas']['JoinLink'];
 export type HomeNetworks = components['schemas']['HomeNetworks'];
+export type MailRule = components['schemas']['MailRule'];
 export type Library = components['schemas']['Library'];
 export type Reading = components['schemas']['Reading'];
 export type Settings = components['schemas']['Settings'];

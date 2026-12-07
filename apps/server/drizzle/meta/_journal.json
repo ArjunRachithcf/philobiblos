@@ -225,6 +225,13 @@
       "when": 1796582795755,
       "tag": "0031_ai_input_hmac",
       "breakpoints": true
+    },
+    {
+      "idx": 32,
+      "version": "6",
+      "when": 1796623985559,
+      "tag": "0032_edge_mail_rule",
+      "breakpoints": true
     }
   ]
 }

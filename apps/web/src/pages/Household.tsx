@@ -1,9 +1,10 @@
 // The household (spec §2, the design's "Family"): who is in it, their role, kids' age bands. Admins add people,
 // change roles, invite adults to make a passkey, make join links from the home network (JoinLinks.tsx), and remove
 // people. Under HomersLab it is read-only here, but for the people who wait to join (ADR 0011): admins approve or
-// decline them, in both modes. A household of one shows only you.
+// decline them, in both modes. A household of one shows only you. Under HomersLab, when the edge tells Philobiblos the
+// verified mail address (slice 4b), admins also see the household's mail-domain rule (MailRule).
 import { useCallback, useEffect, useId, useState } from 'react';
-import { api, message, type Me, type Passkey, type Person, type PersonInput, type WaitingPerson } from '../api';
+import { ApiError, api, message, type MailRule as MailRuleView, type Me, type Passkey, type Person, type PersonInput, type WaitingPerson } from '../api';
 import { Notice, PageHead, initials } from '../ui';
 import { JoinLinks } from './JoinLinks';
 
@@ -49,6 +50,11 @@ export function Household({ me, reload }: { me: Me; reload: () => Promise<void> 
                 <span className="row-main">
                   <span className="row-title">{p.name}{p.id === me.person?.id ? ' (you)' : ''}</span>
                   <span className="row-sub wrap">{sub(p)}</span>
+                  {isAdmin && p.letInByMailRule && (
+                    <span className="row-sub wrap">
+                      {`Let in by the household’s mail rule (an address at ${p.letInByMailRule.domain})${p.letInByMailRule.at ? `, ${new Date(p.letInByMailRule.at).toLocaleString(undefined, { day: 'numeric', month: 'long', hour: '2-digit', minute: '2-digit' })}` : ''}`}
+                    </span>
+                  )}
                   {isAdmin && p.letInByLink && (
                     <span className="row-sub wrap">
                       {`Let in by ${p.letInByLink.by ? `${p.letInByLink.by}’s` : 'a former admin’s'} join link${p.letInByLink.domain ? ` (an address at ${p.letInByLink.domain})` : ''}${p.letInByLink.at ? `, ${new Date(p.letInByLink.at).toLocaleString(undefined, { day: 'numeric', month: 'long', hour: '2-digit', minute: '2-digit' })}` : ''}`}
@@ -74,6 +80,7 @@ export function Household({ me, reload }: { me: Me; reload: () => Promise<void> 
             ))}
           </ul>
         </section>
+        {isAdmin && me.mode === 'homerslab' && <MailRule onChanged={changed} />}
         {invite && <InviteLink {...invite} onDone={() => setInvite(null)} />}
         {editable && <AddPerson onAdded={reload} />}
         {editable && <JoinLinks changes={changes} onChanged={changed} />}
@@ -117,7 +124,8 @@ function WaitingList({ mode, changes, onDecided }: { mode: NonNullable<Me['mode'
                   p.arrivedAt ? new Date(p.arrivedAt).toLocaleString(undefined, { day: 'numeric', month: 'long', hour: '2-digit', minute: '2-digit' }) : null,
                   p.fromHomeNetwork == null ? null : p.fromHomeNetwork ? 'from the home network' : 'from outside the home network',
                   p.matchesRules == null ? null : p.matchesRules ? 'matches the link’s rules' : 'does not match the link’s rules',
-                  p.verifiedAddress ? `verified ${p.verifiedAddress}` : null].filter(Boolean).join(' · ')}
+                  p.verifiedAddress ? `verified ${p.verifiedAddress}` : null,
+                  p.declinedBefore ? 'declined before: the mail rule does not let them in' : null].filter(Boolean).join(' · ')}
               </span>
             </span>
             <span className="row-trail">
@@ -133,6 +141,59 @@ function WaitingList({ mode, changes, onDecided }: { mode: NonNullable<Me['mode'
           ? 'Approving and declining need a recent sign-in, which Homeward does not tell Philobiblos yet: until it does, they wait here.'
           : 'Anyone with a link can type a family member’s name: check who it is before you approve. Approving or declining needs a sign-in in the last 10 minutes.'}
       </p>
+      <p className="sr-only" role="status">{status}</p>
+    </section>
+  );
+}
+
+/**
+ * The household's mail-domain rule under HomersLab (ADR 0011, slice 4b): whoever Homeward sends with an address their
+ * sign-in verified at the domain is let in at once, as an adult. Shown only when the server offers it (404 otherwise).
+ * Setting it needs a recent sign-in, which Homeward does not tell Philobiblos yet (homeward#253): the button stays,
+ * focusable and aria-disabled, with the reason. Removing it only narrows, so it works at once.
+ */
+function MailRule({ onChanged }: { onChanged: () => Promise<void> }) {
+  const id = useId();
+  const [rule, setRule] = useState<MailRuleView | null>(null);
+  const [domain, setDomain] = useState('');
+  const [error, setError] = useState<string | null>(null);
+  const [status, setStatus] = useState('');
+  useEffect(() => {
+    api<MailRuleView>('/people/mail-rule').then(setRule, (e) => { if (!(e instanceof ApiError && e.status === 404)) setError(message(e)); });
+  }, []);
+  // Under HomersLab a change that lets people in needs the edge's recent sign-in signal, which it does not send yet.
+  const blocked = true;
+  const save = async (next: string | null) => {
+    setError(null);
+    try {
+      const r = await api<MailRuleView>('/people/mail-rule', { method: 'PUT', body: { domain: next } });
+      setRule(r); setDomain('');
+      setStatus(r.domain ? `The rule lets in addresses at ${r.domain}.` : 'The rule is removed: everyone Homeward sends waits for you.');
+      await onChanged();
+    } catch (e) { setError(message(e)); }
+  };
+  if (!rule) return error ? <Notice kind="error">{error}</Notice> : null;
+  return (
+    <section className="group-block" aria-labelledby={`${id}-h`}>
+      <div className="group-head"><h2 id={`${id}-h`}>Mail domain</h2></div>
+      {error && <Notice kind="error">{error}</Notice>}
+      <div className="card stack">
+        <p>{rule.domain
+          ? `Whoever Homeward sends with a checked address at ${rule.domain} is let in at once, as an adult. Everyone else waits for you.`
+          : 'No rule: everyone Homeward sends waits for you.'}</p>
+        {rule.domain && <div className="btn-row"><button type="button" className="btn btn-destructive" onClick={() => void save(null)}>Remove the rule</button></div>}
+        <form className="stack" onSubmit={(e) => { e.preventDefault(); if (!blocked && domain.trim()) void save(domain.trim()); }} noValidate>
+          <div className="field">
+            <label className="field-label" htmlFor={`${id}-d`}>{rule.domain ? 'Another domain' : 'A domain'}</label>
+            <input className="input" id={`${id}-d`} value={domain} onChange={(e) => setDomain(e.target.value)} maxLength={253} placeholder="example.org" autoComplete="off" aria-describedby={`${id}-hint`} />
+            <span className="hint" id={`${id}-hint`}>Only an address Homeward’s sign-in checked counts, never one typed here. A school’s or an employer’s domain lets in everyone with an address there; a public mail provider’s cannot be used.</span>
+          </div>
+          <div className="btn-row">
+            <button type="submit" className="btn btn-primary" aria-disabled={blocked ? true : undefined} aria-describedby={blocked ? `${id}-why` : undefined}>Let them in</button>
+          </div>
+          {blocked && <p className="footnote" id={`${id}-why`}>Setting a domain needs a recent sign-in, which Homeward does not tell Philobiblos yet.</p>}
+        </form>
+      </div>
       <p className="sr-only" role="status">{status}</p>
     </section>
   );

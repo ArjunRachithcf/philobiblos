@@ -15,6 +15,8 @@ import { clearSessionCookies } from '../auth/cookie';
 import { endAllSessions, isFresh } from '../auth/sessions';
 import { HouseholdError, addPerson, adminView, editPerson, getPerson, household, removePerson, view, type PersonInput } from '../household/people';
 import { approve, decline, waitingPeople } from '../household/waiting';
+import { declinedKeyOf, wasDeclined } from '../household/declined';
+import { EdgeMailError, edgeMailOffered, setEdgeMailDomain, storedEdgeMailDomain } from '../household/edge-mail';
 import { firstVisitOpen } from '../knowledge/themes';
 import { Limiter } from '../shares/tokens';
 
@@ -89,6 +91,7 @@ export async function peopleRoutes(app: FastifyInstance, cfg: Config, db: Db) {
   app.get('/people/waiting', async (req, reply) => {
     if (!requireAdmin(req, reply)) return;
     const people = waitingPeople(db);
+    const declined = declinedKeyOf(cfg);
     // What each request says (household/join-links.ts): the link used, who made it, and the household's networks.
     const by = alias(t.person, 'by');
     const requests = new Map(db.select({ r: t.joinRequest, link: t.joinLink, by: by.name }).from(t.joinRequest)
@@ -99,12 +102,15 @@ export async function peopleRoutes(app: FastifyInstance, cfg: Config, db: Db) {
       return {
       id: p.id, name: p.name, arrivedAt: p.arrivedAt, via: p.externalId ? 'homeward' as const : 'join_link' as const,
       joinLink: r?.link ? { id: r.link.id, createdAt: r.link.createdAt, createdBy: r.by ?? null } : null,
-      fromHomeNetwork: r ? r.r.fromHomeNetwork === 1 : null,
+      // From Homeward the request holds an address only (slice 4b): no network was judged, and no link's rules.
+      fromHomeNetwork: r && !p.externalId ? r.r.fromHomeNetwork === 1 : null,
       // Whether they matched their link's own rules (slice 3); null when it has none beyond the household's (or from
       // Homeward). Never a reason to approve by itself.
-      matchesRules: r && r.r.matchesRules !== null ? r.r.matchesRules === 1 : null,
+      matchesRules: r && !p.externalId && r.r.matchesRules !== null ? r.r.matchesRules === 1 : null,
       // The address a code verified (slice 4a; 4b: the edge's), kept on the request alone until it is decided or lapses.
       verifiedAddress: r?.r.verifiedAddress ?? null,
+      // Under HomersLab: an admin declined them before (household/declined.ts), so the mail-domain rule skips them.
+      declinedBefore: p.externalId !== null && declined !== null && wasDeclined(db, declined, p.externalId),
       // Under HomersLab, the most they may be: their Homeward role.
       mayBeAdmin: !p.ceiling || p.ceiling === 'admin',
       };
@@ -117,12 +123,37 @@ export async function peopleRoutes(app: FastifyInstance, cfg: Config, db: Db) {
     if (typeof b !== 'object' || Array.isArray(b) || Object.keys(b).some((k) => k !== 'role') || (b.role !== undefined && b.role !== 'adult' && b.role !== 'admin')) {
       return reply.code(400).send({ error: 'role: adult (the default) or admin' });
     }
-    try { return view(db, approve(db, req.params.personId, (b.role as 'adult' | 'admin' | undefined) ?? 'adult')); } catch (e) { return fail(reply, e); }
+    try { return view(db, approve(db, req.params.personId, (b.role as 'adult' | 'admin' | undefined) ?? 'adult', declinedKeyOf(cfg))); } catch (e) { return fail(reply, e); }
   });
 
   app.post<{ Params: { personId: string } }>('/people/waiting/:personId/decline', async (req, reply) => {
     if (!mayDecide(req, reply)) return;
-    try { decline(db, req.params.personId); return reply.code(204).send(); } catch (e) { return fail(reply, e); }
+    try { decline(db, req.params.personId, declinedKeyOf(cfg)); return reply.code(204).send(); } catch (e) { return fail(reply, e); }
+  });
+
+  // The household's mail-domain rule under HomersLab (household/edge-mail.ts, slice 4b): 404 standalone (a join link
+  // holds its own) and while the manifest does not ask the edge for the verified address. Setting a domain lets people
+  // in: a fresh sign-in (refused under HomersLab until homeward#253). Removing it only narrows: an admin, at once.
+  const mailRuleOn = (reply: FastifyReply) => {
+    if (edgeMailOffered(cfg)) return true;
+    void reply.code(404).send({ error: 'not found' });
+    return false;
+  };
+  app.get('/people/mail-rule', async (req, reply) => {
+    if (!mailRuleOn(reply) || !requireAdmin(req, reply)) return;
+    return { domain: storedEdgeMailDomain(db) };
+  });
+  app.put<{ Body: { domain?: unknown } }>('/people/mail-rule', async (req, reply) => {
+    if (!mailRuleOn(reply) || !requireAdmin(req, reply)) return;
+    const b = req.body;
+    if (!b || typeof b !== 'object' || Array.isArray(b) || Object.keys(b).some((k) => k !== 'domain') || !('domain' in b) || (b.domain !== null && typeof b.domain !== 'string')) {
+      return reply.code(400).send({ error: 'domain: a domain such as example.org, or null to remove the rule' });
+    }
+    if (b.domain !== null && !requireFreshSignIn(req, reply)) return;
+    try { return { domain: setEdgeMailDomain(cfg, db, b.domain) }; } catch (e) {
+      if (e instanceof EdgeMailError) return reply.code(e.status).send({ error: e.message });
+      throw e;
+    }
   });
 
   app.get('/me', async (req) => ({

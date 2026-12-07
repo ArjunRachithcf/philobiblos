@@ -108,6 +108,8 @@ const BODIES: Record<string, unknown> = {
   bulkBacklog: { ids: ['p_alex.b_tide'], action: 'reopen' },
   writeSentence: { text: 'Something calm about the sea' }, decideSentenceProposal: { state: 'dismissed' },
   markOwned: { owned: true },
+  // Removing the household's mail-domain rule (slice 4b): setting one needs the edge's recent sign-in signal.
+  setMailRule: { domain: null },
   reviewLink: { state: 'confirmed' }, reviewBookIdea: { state: 'confirmed' }, reviewIdeaProposal: { state: 'confirmed' }, editIdea: { name: 'Markets and value' },
   addToBacklog: { title: 'Gardens of the Commons', author: 'Tomas Ehrlich' },
   importBooks: { pasted: 'A Lantern for the Harbour' }, acceptImport: {},

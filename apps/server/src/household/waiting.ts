@@ -10,12 +10,20 @@
 //   Philobiblos admin at once. After that the Homeward role is the ceiling: a Philobiblos role above it is lowered on the
 //   request that shows it; a Homeward promotion never raises one by itself. The one exception keeps a household from
 //   locking itself out: while no Philobiblos admin is left, a Homeward admin who arrives is made one.
+// - The household's mail-domain rule (slice 4b, household/edge-mail.ts): a person the edge sends with a verified address
+//   at its domain (Identity.email) is let in at once as an adult (RULE_ROLE), first time or while they wait; never an
+//   admin, never a kid. Without the address the rule never matches. While a rule is set, a waiting person's verified
+//   address is kept on their request for the admins (as slice 4a's), and follows what the edge sends. A decline holds
+//   against it (household/declined.ts): someone an admin declined waits again, until an admin approves them.
 import { and, count, desc, eq, max } from 'drizzle-orm';
 import { ulid } from 'ulid';
 import type { Db } from '../db/open';
 import * as t from '../db/schema';
 import type { Identity, Role } from '../identity';
+import { domainOf } from '../net/smtp';
 import { HouseholdError, becameAdult, becameKid, suggestHandle, type Person } from './people';
+import { RULE_ROLE } from './join-links';
+import { forgetDecline, rememberDecline } from './declined';
 import { WAITING, dropWaiting, hasLapsed, lapseIn, lapseWaiting, waitingNow } from './waiting-rows';
 
 export { WAITING, lapseWaiting };
@@ -57,9 +65,11 @@ function waiter(db: Db, id: string): Person {
  * Lets a waiting person in as `role` (adult or admin). Under HomersLab the role may not be above their Homeward role
  * (`p.ceiling`, set at each request): 409. The fresh sign-in is the route's to check.
  */
-export function approve(db: Db, id: string, role: 'adult' | 'admin'): Person {
+export function approve(db: Db, id: string, role: 'adult' | 'admin', declined: Buffer | null = null): Person {
   return db.transaction((tx) => {
     const p = waiter(tx as unknown as Db, id);
+    // An admin's approval lifts an earlier decline of theirs (household/declined.ts).
+    if (p.externalId && declined) forgetDecline(tx as unknown as Db, declined, p.externalId);
     if (p.ceiling && capped(role, p.ceiling) !== role) throw new HouseholdError(409, 'their Homeward role is lower than that');
     tx.update(t.person).set({ state: 'active', role, handle: suggestHandle(tx as unknown as Db, p.name) }).where(eq(t.person.id, id)).run();
     // What their request said was for the decision only.
@@ -69,29 +79,65 @@ export function approve(db: Db, id: string, role: 'adult' | 'admin'): Person {
 }
 
 /** Declines a waiting person: their row, passkeys, sessions and request go together. */
-export function decline(db: Db, id: string): void {
+export function decline(db: Db, id: string, declined: Buffer | null = null, now = new Date()): void {
   db.transaction((tx) => {
-    waiter(tx as unknown as Db, id);
+    const p = waiter(tx as unknown as Db, id);
+    // Under HomersLab the edge sends them again: the mail-domain rule skips them until an admin approves them.
+    if (p.externalId && declined) rememberDecline(tx as unknown as Db, declined, p.externalId, now);
     dropWaiting(tx as unknown as Db, [id]);
   }, { behavior: 'immediate' });
 }
 
+/** Whether a verified address is at the rule's domain (exactly: a subdomain is another domain). */
+export const atDomain = (address: string | null | undefined, domain: string | null) =>
+  typeof address === 'string' && domain !== null && domainOf(address).toLowerCase() === domain;
+
+/** The address kept on a waiting person's request from the edge (null: none). */
+const keptAddress = (db: Db, personId: string) =>
+  db.select({ a: t.joinRequest.verifiedAddress }).from(t.joinRequest).where(eq(t.joinRequest.personId, personId)).get()?.a ?? null;
+
+/** Keeps `address` on a waiting person's request from the edge (null: none kept), inside the caller's transaction. */
+function keepAddress(tx: Db, personId: string, address: string | null) {
+  if (keptAddress(tx, personId) === address) return;
+  tx.insert(t.joinRequest).values({ personId, joinLinkId: null, fromHomeNetwork: 0, matchesRules: null, verifiedAddress: address })
+    .onConflictDoUpdate({ target: t.joinRequest.personId, set: { verifiedAddress: address } }).run();
+}
+
+/**
+ * The household's mail-domain rule as arrive() sees it (household/edge-mail.ts arriveFromEdge): its domain (null: none,
+ * or not offered), and whether an admin declined this person before (household/declined.ts), whom it then skips.
+ */
+export interface EdgeRule { domain: () => string | null; declined: (externalId: string) => boolean }
+/** No mail-domain rule (the default: arrive() as slices 1 to 3 have it). */
+const NO_RULE: EdgeRule = { domain: () => null, declined: () => false };
+
 export type Arrival =
-  | { kind: 'member'; person: Person }
+  /** `admitted`: the mail-domain rule let them in just now (the admins are told). */
+  | { kind: 'member'; person: Person; admitted?: boolean }
   /** `joined`: a new waiting person was stored just now (the admins are told). `person` null: the list was full. */
   | { kind: 'waiting'; person: Person | null; joined: boolean }
   | { kind: 'refused' };
 
 /**
  * Under HomersLab: the person the edge names, with the role it sends (the ceiling), on each request. See the top of
- * this file for the rules.
+ * this file for the rules. `edgeRule`: the household's mail-domain rule, asked only when someone new or waiting comes.
  */
-export function arrive(db: Db, id: Identity & { role: Role }, now = new Date()): Arrival {
+export function arrive(db: Db, id: Identity & { role: Role }, now = new Date(), edgeRule: EdgeRule = NO_RULE): Arrival {
+  const email = id.email ?? null;
+  let domain: string | null | undefined;
+  const rule = () => (domain === undefined ? (domain = edgeRule.domain()) : domain);
+  /** Whether the rule lets them in: a verified address at its domain, and no decline of theirs standing. */
+  const matches = () => atDomain(email, rule()) && !edgeRule.declined(id.externalId);
+  /** What a waiting person's request should keep: their verified address while a rule asks for one. */
+  const toKeep = () => (rule() !== null ? email : null);
   // Most requests change nothing: a plain read answers them, and only a change takes the write lock.
   const known = db.select().from(t.person).where(eq(t.person.externalId, id.externalId)).get();
   const seen = now.toISOString();
   if (known && (id.name ?? known.name) === known.name && known.ceiling === id.role && id.role !== 'kid' && !hasLapsed(known, now)) {
-    if (known.state === 'waiting' && !(id.role === 'admin' && activeAdmins(db) === 0)) return { kind: 'waiting', person: known, joined: false };
+    // A waiting person stays waiting, unless the rule now lets them in or the address kept for the admins changes.
+    if (known.state === 'waiting' && !(id.role === 'admin' && activeAdmins(db) === 0) && !matches() && keptAddress(db, known.id) === toKeep()) {
+      return { kind: 'waiting', person: known, joined: false };
+    }
     if (known.state === 'active' && capped(known.role, id.role) === known.role && !(id.role === 'admin' && known.role !== 'admin' && activeAdmins(db) === 0)) {
       if (known.role === 'kid') return { kind: 'refused' };
       // The edge's last sight of them, to the hour: `join` pushes go only to admins it still sends (push/push.ts).
@@ -116,9 +162,17 @@ export function arrive(db: Db, id: Identity & { role: Role }, now = new Date()):
         tx.insert(t.person).values(p).run();
         return { kind: 'member', person: anyPerson(tx, p.id)! };
       }
+      // The mail-domain rule: a verified address at its domain is an adult at once, never an admin. It takes no
+      // waiting place, so a full list never holds one back.
+      if (matches()) {
+        const p = { id: ulid(), externalId: id.externalId, name, role: RULE_ROLE, handle: suggestHandle(tx, name), state: 'active' as const, ceiling: id.role, arrivedAt: seen, seenAt: seen, settingsJson: '{}', admittedDomain: rule() };
+        tx.insert(t.person).values(p).run();
+        return { kind: 'member', person: anyPerson(tx, p.id)!, admitted: true };
+      }
       if (waitingNow(tx) >= WAITING.max) return { kind: 'waiting', person: null, joined: false };
       const p = { id: ulid(), externalId: id.externalId, name, role: 'adult' as const, handle: null, state: 'waiting' as const, ceiling: id.role, arrivedAt: now.toISOString(), settingsJson: '{}' };
       tx.insert(t.person).values(p).run();
+      if (toKeep() !== null) keepAddress(tx, p.id, toKeep());
       return { kind: 'waiting', person: anyPerson(tx, p.id)!, joined: true };
     }
     const lockedOut = id.role === 'admin' && activeAdmins(tx) === 0;
@@ -132,7 +186,15 @@ export function arrive(db: Db, id: Identity & { role: Role }, now = new Date()):
         tx.update(t.person).set({ state: 'active', role: 'admin', handle: suggestHandle(tx, name), name, ceiling: id.role, seenAt: seen }).where(eq(t.person.id, existing.id)).run();
         return { kind: 'member', person: anyPerson(tx, existing.id)! };
       }
+      // The mail-domain rule, for someone who waits (the edge now names a verified address at its domain): an adult at
+      // once, never an admin; what their request said goes, as at an approval.
+      if (matches()) {
+        tx.update(t.person).set({ state: 'active', role: RULE_ROLE, handle: suggestHandle(tx, name), name, ceiling: id.role, seenAt: seen, admittedDomain: rule() }).where(eq(t.person.id, existing.id)).run();
+        tx.delete(t.joinRequest).where(eq(t.joinRequest.personId, existing.id)).run();
+        return { kind: 'member', person: anyPerson(tx, existing.id)!, admitted: true };
+      }
       if (existing.name !== name || existing.ceiling !== id.role) tx.update(t.person).set({ name, ceiling: id.role }).where(eq(t.person.id, existing.id)).run();
+      keepAddress(tx, existing.id, toKeep());
       return { kind: 'waiting', person: anyPerson(tx, existing.id)!, joined: false };
     }
     const role = lockedOut ? 'admin' : capped(existing.role, id.role);
