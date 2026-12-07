@@ -150,8 +150,31 @@ jobs:
           registry: ghcr.io
           username: ${{ github.actor }}
           password: ${{ secrets.GITHUB_TOKEN }}
+      # Fails closed: only the registry's own 404 for the tag counts as "not published yet"; anything else (an error, a
+      # refused token, a timeout) stops the run before a tag is pushed.
+      - name: The version is not on GHCR yet
+        env:
+          REGISTRY_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          repo="${IMAGE#ghcr.io/}"
+          # the credential goes to curl on stdin, never on its command line
+          code="$(printf 'user = "%s:%s"\n' "$GITHUB_ACTOR" "$REGISTRY_TOKEN" | curl -sS --max-time 30 -K - -o "$RUNNER_TEMP/token.json" \
+            -w '%{http_code}' "https://ghcr.io/token?service=ghcr.io&scope=repository:$repo:pull,push")" || code=error
+          if [ "$code" != 200 ]; then echo "::error::GHCR refused a token for $repo (HTTP $code)"; exit 1; fi
+          token="$(jq -r '.token // empty' "$RUNNER_TEMP/token.json")"; rm -f "$RUNNER_TEMP/token.json"
+          if [ -z "$token" ]; then echo "::error::GHCR answered no token for $repo"; exit 1; fi
+          echo "::add-mask::$token"
+          accept='application/vnd.oci.image.index.v1+json,application/vnd.oci.image.manifest.v1+json'
+          accept="$accept,application/vnd.docker.distribution.manifest.list.v2+json,application/vnd.docker.distribution.manifest.v2+json"
+          code="$(printf 'header = "Authorization: Bearer %s"\n' "$token" | curl -sS --max-time 30 -K - -o /dev/null -I \
+            -H "Accept: $accept" -w '%{http_code}' "https://ghcr.io/v2/$repo/manifests/$VERSION")" || code=error
+          case "$code" in
+            404) echo "$IMAGE:$VERSION is not published yet" ;;
+            200) echo "::error::$IMAGE:$VERSION exists already; a version is published once"; exit 1 ;;
+            *) echo "::error::could not tell whether $IMAGE:$VERSION exists (HTTP $code); stopping"; exit 1 ;;
+          esac
       - id: index
-        name: One index for both platforms, tagged with the version (refused if the version exists)
+        name: One index for both platforms, tagged with the version
         run: |
           cd "$RUNNER_TEMP/digests"
           sources=()
@@ -159,9 +182,6 @@ jobs:
             d="$(cat "$arch")"; [[ "$d" =~ ^sha256:[0-9a-f]{64}$ ]]
             sources+=("$IMAGE@$d")
           done
-          if docker buildx imagetools inspect "$IMAGE:$VERSION" >/dev/null 2>&1; then
-            echo "::error::$IMAGE:$VERSION exists already; a version is published once"; exit 1
-          fi
           annotations=(
             --annotation "index:org.opencontainers.image.source=$GITHUB_SERVER_URL/$GITHUB_REPOSITORY"
             --annotation "index:org.opencontainers.image.revision=$GITHUB_SHA"
