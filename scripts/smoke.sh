@@ -2,9 +2,11 @@
 # Builds the image and starts it both ways: standalone with docker-compose.yml, and with the environment of the
 # HomersLab manifest (contracts/homerslab-app.yaml). Each must answer /api/health in its mode. Uses its own compose
 # projects (shelf-test-*) and removes everything it started.
+# PHILOBIBLOS_SMOKE_IMAGE=<registry/name@sha256:...> checks that image instead of building one (release.yml: the pushed
+# digest itself); it is pulled, and left in place.
 set -euo pipefail
 cd "$(dirname "$0")/.."
-tag="philobiblos:smoke-$$"
+tag="${PHILOBIBLOS_SMOKE_IMAGE:-philobiblos:smoke-$$}"
 work="$(mktemp -d)"
 project="shelf-test-$$"
 hl="shelf-test-hl-$$"
@@ -12,12 +14,12 @@ cleanup() {
   PHILOBIBLOS_IMAGE="$tag" docker compose -p "$project" --project-directory "$work" -f "$PWD/docker-compose.yml" down -v --remove-orphans >/dev/null 2>&1 || true
   docker rm -f "$hl" >/dev/null 2>&1 || true
   docker volume rm "$hl-data" >/dev/null 2>&1 || true
-  docker image rm "$tag" >/dev/null 2>&1 || true
+  [ -n "${PHILOBIBLOS_SMOKE_IMAGE:-}" ] || docker image rm "$tag" >/dev/null 2>&1 || true
   rm -rf "$work"
 }
 trap cleanup EXIT
 
-docker build -q -t "$tag" . >/dev/null
+if [ -n "${PHILOBIBLOS_SMOKE_IMAGE:-}" ]; then docker pull -q "$tag" >/dev/null; else docker build -q -t "$tag" . >/dev/null; fi
 
 wait_health() { # url mode
   for _ in $(seq 1 30); do

@@ -83,8 +83,17 @@ jobs:
       - run: ./scripts/imap-test.sh
 
   video:
-    name: Video frames through the worker's own ffmpeg (hostile fixtures)
-    runs-on: ubuntu-24.04
+    name: Video frames through the worker's own ffmpeg (hostile fixtures) (${{ matrix.arch }})
+    # release.yml publishes amd64 and arm64: both are built and checked here on their own hardware
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - arch: amd64
+            runner: ubuntu-24.04
+          - arch: arm64
+            runner: ubuntu-24.04-arm
+    runs-on: ${{ matrix.runner }}
     needs: check
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -93,8 +102,17 @@ jobs:
       - run: ./scripts/video-test.sh
 
   smoke:
-    name: Image starts standalone and with the HomersLab manifest
-    runs-on: ubuntu-24.04
+    name: Image starts standalone and with the HomersLab manifest (${{ matrix.arch }})
+    # release.yml publishes amd64 and arm64: both are built and checked here on their own hardware
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - arch: amd64
+            runner: ubuntu-24.04
+          - arch: arm64
+            runner: ubuntu-24.04-arm
+    runs-on: ${{ matrix.runner }}
     needs: check
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
