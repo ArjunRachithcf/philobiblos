@@ -9,8 +9,6 @@ export interface ChildAnswer { r: MediaResult; data?: Buffer }
 /** The most output bytes a job may give back (an image's JPEG, or every frame of a video). */
 export const MAX_DATA = Math.max(MEDIA_LIMITS.maxOutput, MEDIA_LIMITS.framesMax * MEDIA_LIMITS.frameMaxBytes);
 
-/** The most a child's answer may be: its result's JSON, the output bytes and two lengths. */
-export const MAX_FRAME = 8 + MEDIA_LIMITS.maxResult + MAX_DATA;
 
 /** A child's answer as it sends it on descriptor 3: the result's JSON, then the output, each after its length (u32 BE). */
 export function frameAnswer(a: { r: unknown; data?: Uint8Array }): Buffer {
@@ -24,21 +22,59 @@ export function frameAnswer(a: { r: unknown; data?: Uint8Array }): Buffer {
 }
 
 /**
- * The child's answer once all of it has come (null until then): a result for this job, and bytes within the cap;
- * anything else is failed. Lengths over the caps fail at once, before their bytes are waited for.
+ * Reads a child's answer as it arrives (gate round 3: joining every chunk again was quadratic): the result's length and
+ * JSON first, then the output's length, then its bytes into a buffer of exactly that size. Lengths over the caps fail
+ * at once, before their bytes are waited for; more than one answer fails.
  */
+export class AnswerReader {
+  private head = Buffer.alloc(0);
+  private json: Buffer | null = null;
+  private data: Buffer | null = null;
+  private filled = 0;
+  private result: ChildAnswer | 'failed' | null = null;
+  constructor(private readonly id: string) {}
+  private failed(): ChildAnswer { return { r: { id: this.id, ok: false, error: 'failed' } }; }
+  /** The answer once complete, a failed one for anything malformed, null while more is to come. */
+  feed(chunk: Buffer): ChildAnswer | null {
+    if (this.result) return this.failed(); // anything after the answer, or after a failure
+    let d = chunk;
+    while (d.length) {
+      if (!this.json) {
+        // The result's length and JSON: at most 4 + maxResult bytes, kept in `head`.
+        this.head = Buffer.concat([this.head, d]);
+        if (this.head.length < 4) return null;
+        const n = this.head.readUInt32BE(0);
+        if (n > MEDIA_LIMITS.maxResult) return this.fail();
+        if (this.head.length < 8 + n) return null;
+        this.json = this.head.subarray(4, 4 + n);
+        const m = this.head.readUInt32BE(4 + n);
+        if (m > MAX_DATA) return this.fail();
+        this.data = Buffer.allocUnsafe(m);
+        d = this.head.subarray(8 + n);
+        this.head = Buffer.alloc(0);
+      } else {
+        const take = Math.min(d.length, this.data!.length - this.filled);
+        d.copy(this.data!, this.filled, 0, take);
+        this.filled += take;
+        if (take < d.length) return this.fail(); // more than one answer
+        d = Buffer.alloc(0);
+      }
+      if (this.json && this.filled === this.data!.length) {
+        if (d.length) return this.fail();
+        let r: unknown;
+        try { r = JSON.parse(this.json.toString('utf8')); } catch { return this.fail(); }
+        if (!r || typeof r !== 'object' || (r as { id?: unknown }).id !== this.id) return this.fail();
+        const a: ChildAnswer = this.data!.length ? { r: r as MediaResult, data: this.data! } : { r: r as MediaResult };
+        this.result = a;
+        return a;
+      }
+    }
+    return null;
+  }
+  private fail(): ChildAnswer { this.result = 'failed'; return this.failed(); }
+}
+
+/** The answer in one buffer (tests): as AnswerReader reads it. */
 export function readAnswer(buf: Buffer, id: string): ChildAnswer | null {
-  const failed: ChildAnswer = { r: { id, ok: false, error: 'failed' } };
-  if (buf.length < 4) return null;
-  const n = buf.readUInt32BE(0);
-  if (n > MEDIA_LIMITS.maxResult) return failed;
-  if (buf.length < 8 + n) return null;
-  const m = buf.readUInt32BE(4 + n);
-  if (m > MAX_DATA) return failed;
-  if (buf.length < 8 + n + m) return null;
-  if (buf.length > 8 + n + m) return failed; // more than one answer
-  let r: unknown;
-  try { r = JSON.parse(buf.subarray(4, 4 + n).toString('utf8')); } catch { return failed; }
-  if (!r || typeof r !== 'object' || (r as { id?: unknown }).id !== id) return failed;
-  return m ? { r: r as MediaResult, data: Buffer.from(buf.subarray(8 + n, 8 + n + m)) } : { r: r as MediaResult };
+  return new AnswerReader(id).feed(buf);
 }

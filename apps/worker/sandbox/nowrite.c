@@ -8,9 +8,16 @@
  * of them), creat, renames, unlinks, rmdir, mkdir, links, symlinks, mknod, chmod and chown of any kind, truncate,
  * utime(s), extended attributes, bind (a Unix socket's file), io_uring (it would bypass the filter), ptrace,
  * process_vm_writev and pidfd_getfd (writing into, or taking descriptors from, the worker's main process, which has the
- * same user). openat2 is refused with ENOSYS (its flags are behind a pointer the filter cannot read; libc falls back to
- * openat). Writing to descriptors the child already holds (its stderr pipe, the IPC socket) still works: those are not
- * files in the job folder. A syscall of another ABI (x32, a foreign arch) kills the process.
+ * same user), the kernel keyring (keyctl, add_key, request_key), and, since round 3, setxattrat, removexattrat and
+ * file_setattr. openat2 is refused with ENOSYS (its flags are behind a pointer the filter cannot read; libc falls back
+ * to openat), and so is every syscall numbered above the highest this filter knows (NR_KNOWN_MAX): a later kernel's new
+ * call is refused, never let through. socket() is refused for every family but AF_UNIX (round 3: the child connected
+ * to the worker's own Node inspector on 127.0.0.1), and SIGUSR1 can be sent to no one (kill, tkill, tgkill,
+ * rt_sigqueueinfo, rt_tgsigqueueinfo, pidfd_send_signal): it would open a Node process's inspector. Other signals stay
+ * possible (the filter cannot tell the child's own processes from the worker's, which has the same user): at worst
+ * the worker dies and Docker restarts it. Writing to descriptors the child already holds (its stderr pipe, its answer
+ * pipe) still works: those are not files in the job folder. A syscall of another ABI (x32, a foreign arch) kills the
+ * process.
  *
  * Usage: nowrite <node arguments...>; the Node binary is PHILOBIBLOS_SANDBOX_NODE (removed from the environment before
  * Node starts). Built from this file alone (apps/worker/sandbox/build.sh): no library beyond libc.
@@ -26,6 +33,7 @@
 #include <stdlib.h>
 #include <string.h>
 #include <sys/prctl.h>
+#include <sys/socket.h>
 #include <sys/syscall.h>
 #include <unistd.h>
 
@@ -38,9 +46,26 @@
 #endif
 
 #define WRITE_FLAGS (O_WRONLY | O_RDWR | O_CREAT | O_TRUNC | O_APPEND)
+/* The highest syscall number this filter was written against (Linux 6.17: file_setattr); above it, ENOSYS. */
+#define NR_KNOWN_MAX 469
+#define SIGUSR1_NR 10
 #define NR offsetof(struct seccomp_data, nr)
 #define ARG_LO(i) offsetof(struct seccomp_data, args[i])
 #define DENY_NR(n) BPF_JUMP(BPF_JMP | BPF_JEQ | BPF_K, (n), 0, 1), BPF_STMT(BPF_RET | BPF_K, SECCOMP_RET_ERRNO | EPERM)
+/* A call refused when argument i (its low 32 bits) is `v`; the number is reloaded after. */
+#define DENY_ARG_EQ(n, i, v) \
+  BPF_JUMP(BPF_JMP | BPF_JEQ | BPF_K, (n), 0, 4), \
+  BPF_STMT(BPF_LD | BPF_W | BPF_ABS, ARG_LO(i)), \
+  BPF_JUMP(BPF_JMP | BPF_JEQ | BPF_K, (v), 0, 1), \
+  BPF_STMT(BPF_RET | BPF_K, SECCOMP_RET_ERRNO | EPERM), \
+  BPF_STMT(BPF_LD | BPF_W | BPF_ABS, NR)
+/* A call refused unless argument i (its low 32 bits) is `v`; the number is reloaded after. */
+#define DENY_ARG_NE(n, i, v) \
+  BPF_JUMP(BPF_JMP | BPF_JEQ | BPF_K, (n), 0, 4), \
+  BPF_STMT(BPF_LD | BPF_W | BPF_ABS, ARG_LO(i)), \
+  BPF_JUMP(BPF_JMP | BPF_JEQ | BPF_K, (v), 1, 0), \
+  BPF_STMT(BPF_RET | BPF_K, SECCOMP_RET_ERRNO | EPERM), \
+  BPF_STMT(BPF_LD | BPF_W | BPF_ABS, NR)
 /* An open-like call: refused when its flags (argument i) carry a write flag; the number is reloaded after. */
 #define DENY_OPEN(n, i) \
   BPF_JUMP(BPF_JMP | BPF_JEQ | BPF_K, (n), 0, 4), \
@@ -71,6 +96,14 @@ int main(int argc, char **argv) {
     DENY_NR(__NR_removexattr), DENY_NR(__NR_lremovexattr), DENY_NR(__NR_fremovexattr), DENY_NR(__NR_bind),
     DENY_NR(__NR_io_uring_setup), DENY_NR(__NR_io_uring_enter), DENY_NR(__NR_io_uring_register), DENY_NR(__NR_ptrace),
     DENY_NR(__NR_process_vm_writev), DENY_NR(438 /* pidfd_getfd */),
+    DENY_NR(__NR_keyctl), DENY_NR(__NR_add_key), DENY_NR(__NR_request_key),
+    DENY_NR(463 /* setxattrat */), DENY_NR(466 /* removexattrat */), DENY_NR(469 /* file_setattr */),
+    BPF_JUMP(BPF_JMP | BPF_JGT | BPF_K, NR_KNOWN_MAX, 0, 1),
+    BPF_STMT(BPF_RET | BPF_K, SECCOMP_RET_ERRNO | ENOSYS),
+    DENY_ARG_NE(__NR_socket, 0, AF_UNIX), DENY_ARG_NE(__NR_socketpair, 0, AF_UNIX),
+    DENY_ARG_EQ(__NR_kill, 1, SIGUSR1_NR), DENY_ARG_EQ(__NR_tkill, 1, SIGUSR1_NR), DENY_ARG_EQ(__NR_tgkill, 2, SIGUSR1_NR),
+    DENY_ARG_EQ(__NR_rt_sigqueueinfo, 1, SIGUSR1_NR), DENY_ARG_EQ(__NR_rt_tgsigqueueinfo, 2, SIGUSR1_NR),
+    DENY_ARG_EQ(424 /* pidfd_send_signal */, 1, SIGUSR1_NR),
     BPF_JUMP(BPF_JMP | BPF_JEQ | BPF_K, 437 /* openat2 */, 0, 1),
     BPF_STMT(BPF_RET | BPF_K, SECCOMP_RET_ERRNO | ENOSYS),
 #if defined(__x86_64__)

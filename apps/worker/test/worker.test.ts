@@ -1,6 +1,7 @@
 // The media worker (ADR 0009) against hostile input: every file here is made by the test (nothing real, no binary
 // fixtures). Jobs run as they do in production, each in a child process with its limits; the child is the TypeScript
 // source through tsx.
+import { execFileSync } from 'node:child_process';
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, statSync, utimesSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
@@ -12,8 +13,8 @@ import { MEDIA_LIMITS, SERVER_WAIT_MS, clampLimits, dirs, paths, prepareDirs, re
 // The server's marker check, run on the worker's real output (the server's tests never load sharp).
 import { cleanJpeg } from '../../server/src/media/client';
 import { LOADERS, loadSharp } from '../src/jobs';
-import { assertOwnUser, heartbeat, othersOfMyUser, userProblem, recover, runChild, runPending, sandboxProblem, sweep, type WorkerOptions } from '../src/main';
-import { frameAnswer, readAnswer } from '../src/answer';
+import { assertOwnUser, heartbeat, othersOfMyUser, userProblem, recover, runChild, runPending, sandboxProblem, signalProblem, sweep, type WorkerOptions } from '../src/main';
+import { AnswerReader, frameAnswer, readAnswer } from '../src/answer';
 import { sniff } from '../src/sniff';
 import { buildSandbox } from './sandbox';
 
@@ -372,6 +373,37 @@ describe('the job folder', () => {
     sweep(root);
     expect(existsSync(future)).toBe(false);
     expect(existsSync(d.alive)).toBe(true);
+  });
+
+  it.skipIf(!sandbox)('round 3: no inspector by signal, no network socket, no keyring, no new or unknown syscall', () => {
+    // A child that sent the worker SIGUSR1 opened its Node inspector on 127.0.0.1:9229 and ran code in it.
+    const out = join(mkdtempSync(join(tmpdir(), 'philobiblos-probe-')), 'probe');
+    execFileSync(process.env.CC ?? 'cc', ['-O2', '-o', out, fileURLToPath(new URL('./sandbox-probe.c', import.meta.url))]);
+    // nowrite runs Node; Node then runs the probe, under the same filter (inherited by everything a child starts).
+    const res = execFileSync(sandbox!, ['-e', `process.stdout.write(require('node:child_process').execFileSync(${JSON.stringify(out)}))`], { env: { PHILOBIBLOS_SANDBOX_NODE: process.execPath } }).toString();
+    const errno = Object.fromEntries(res.trim().split('\n').map((l: string) => { const [k, v] = l.split(' '); return [k!, Number(v)]; }));
+    const EPERM = 1, ENOSYS = 38;
+    expect(errno).toMatchObject({ setxattrat: EPERM, removexattrat: EPERM, file_setattr: EPERM, keyctl: EPERM, add_key: EPERM, future: ENOSYS, far_future: ENOSYS, inet: EPERM, inet6: EPERM, netlink: EPERM, unix: 0, usr1_parent: EPERM, signal0_parent: 0 });
+  });
+
+  it('round 3: the worker refuses to run without --disable-sigusr1', () => {
+    expect(signalProblem(['--disable-sigusr1'], '')).toBeNull();
+    expect(signalProblem([], '--max-old-space-size=100 --disable-sigusr1')).toBeNull();
+    expect(signalProblem([], '')).toMatch(/--disable-sigusr1/);
+  });
+
+  it('round 3: an answer is read as it comes, byte by byte or whole, never joined again', () => {
+    const data = Buffer.alloc(200_000, 7);
+    const frame = frameAnswer({ r: { id: 'x', ok: true, kind: 'image.reencode', width: 1, height: 1, format: 'jpeg', bytes: data.length }, data });
+    const r = new AnswerReader('x');
+    let a = null;
+    for (let i = 0; i < frame.length && !a; i += 1000) a = r.feed(frame.subarray(i, i + 1000));
+    expect(a?.data?.equals(data)).toBe(true);
+    const one = new AnswerReader('x');
+    let b = null;
+    for (const byte of frame.subarray(0, 200)) b = one.feed(Buffer.from([byte]));
+    expect(b).toBeNull(); // still waiting, no error
+    expect(new AnswerReader('x').feed(Buffer.concat([frame, Buffer.from([0])]))).toEqual({ r: { id: 'x', ok: false, error: 'failed' } });
   });
 
   it.skipIf(!sandbox)('the worker refuses to start without a sandbox that works', () => {

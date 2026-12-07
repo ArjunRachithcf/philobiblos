@@ -10,7 +10,7 @@ import { closeSync, constants, fstatSync, lstatSync, openSync, readFileSync, rea
 import { fileURLToPath } from 'node:url';
 import { JOB_ID, MEDIA_KINDS, clampLimits, dirs, paths, serverWaitMs, writeAtomic, type MediaKind, type MediaResult } from '@philobiblos/contracts/media';
 import { resolveEnv } from '@philobiblos/contracts/env';
-import { MAX_FRAME, readAnswer, type ChildAnswer } from './answer';
+import { AnswerReader, type ChildAnswer } from './answer';
 
 export type { ChildAnswer } from './answer';
 
@@ -102,15 +102,11 @@ export function runChild(o: WorkerOptions, kind: string, input: string, id: stri
     let stderr = '';
     child.stderr?.on('data', (d: Buffer) => { stderr = (stderr + d.toString()).slice(-2000); });
     const timer = setTimeout(() => finish({ r: { id, ok: false, error: 'timeout' } }), timeoutMs);
-    const chunks: Buffer[] = [];
-    let got = 0;
+    const reader = new AnswerReader(id);
     const answers = child.stdio[3] as NodeJS.ReadableStream | null;
     answers?.on('data', (d: Buffer) => {
       if (done) return;
-      got += d.length;
-      if (got > MAX_FRAME) { finish({ r: { id, ok: false, error: 'failed' } }); return; }
-      chunks.push(d);
-      const a = readAnswer(Buffer.concat(chunks), id);
+      const a = reader.feed(d);
       if (a) finish(a);
     });
     answers?.on('error', () => finish({ r: { id, ok: false, error: 'failed' } }));
@@ -277,7 +273,18 @@ export function sandboxProblem(sandbox: string, root: string): string | null {
   return r.status === 0 ? null : `the media worker's sandbox ${sandbox} does not stop a write (exit ${r.status ?? r.signal})`;
 }
 
+/**
+ * Why this process may not run the worker, or null: without --disable-sigusr1, a job's child (the same user) could
+ * send it SIGUSR1, which opens Node's inspector on 127.0.0.1:9229, and run code here (gate round 3).
+ */
+export function signalProblem(execArgv: readonly string[] = process.execArgv, nodeOptions = process.env.NODE_OPTIONS ?? ''): string | null {
+  if (execArgv.includes('--disable-sigusr1') || nodeOptions.split(/\s+/).includes('--disable-sigusr1')) return null;
+  return 'the media worker must run as node --disable-sigusr1 (a job could otherwise open its inspector with a signal)';
+}
+
 async function loop(root: string) {
+  const sig = signalProblem();
+  if (sig) { console.error(sig); process.exit(1); }
   try { assertOwnUser(root); } catch (e) { console.error((e as Error).message); process.exit(1); }
   const sandbox = here('../bin/nowrite');
   const problem = sandboxProblem(sandbox, root);

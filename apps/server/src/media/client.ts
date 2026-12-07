@@ -29,10 +29,19 @@ export const MAX_WAITING = 4;
 let chain: Promise<unknown> = Promise.resolve();
 /** The job in flight and those waiting behind it. */
 let pending = 0;
-/** The last job handed over: whose, and until when its child may still run (its start, its time limit, a margin). */
-let last: { owner: string | null; until: number } | null = null;
 /** What the server adds to a job's time limit before another owner's job may follow it. */
 export const HOLD_MARGIN_MS = 5_000;
+/**
+ * The last job handed over: whose, and until when its child may still run (its start, its time limit, a margin). At
+ * start, nobody's, for the longest a child may run (gate round 3): a job handed over before a restart, whoever's it
+ * was, may still be running in the worker, so the first job after a restart waits that long, whatever its owner.
+ */
+let last: { owner: string | null; until: number } | null = { owner: '\u0000before-start', until: Date.now() + jobTimeoutMs('video.frames') + HOLD_MARGIN_MS };
+/**
+ * No hold at start: for the command line's media-check (its own process, its own made-up or admin-given input, nothing
+ * of a person's) and the tests. The server never calls it.
+ */
+export function noHoldAtStart(): void { if (last?.owner === '\u0000before-start') last = null; }
 
 /** Options of one job: whose it is (a person's id, 'mail', 'covers'; the command line's and tests' have none), and test knobs. */
 export interface MediaJobOptions { owner?: string; pollMs?: number; waitMs?: number; holdMs?: number }

@@ -10,6 +10,9 @@ import { fileURLToPath } from 'node:url';
 import { describe, expect, it } from 'vitest';
 import { MEDIA_LIMITS, dirs, paths, prepareDirs, readResult, readUntrusted, writeAtomic } from '@philobiblos/contracts/media';
 import { MAX_WAITING, MediaUnavailable, cleanJpeg, runMediaJob } from '../src/media/client';
+import { noHoldAtStart } from '../src/media/client';
+
+noHoldAtStart(); // a server long started: test/gate3-media.test.ts checks the hold at start
 
 /** A JPEG of only the segments a fresh encode has (the payloads are filler: the check walks markers, never decodes). */
 function jpeg(o: { width?: number; height?: number; app1?: boolean; com?: boolean; trailer?: Buffer } = {}): Buffer {

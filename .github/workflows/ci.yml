@@ -27,6 +27,8 @@ jobs:
     env:
       CI: "true"
       COREPACK_ENABLE_DOWNLOAD_PROMPT: "0"
+      # No Node process here opens its inspector on a signal (gate round 3), the tests' own included.
+      NODE_OPTIONS: --disable-sigusr1
     steps:
       - name: git (checkout needs it for a repository, the diff check below too); a C compiler for the worker's nowrite
         run: apt-get update -qq && apt-get install -y -qq --no-install-recommends git ca-certificates gcc libc6-dev >/dev/null

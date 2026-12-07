@@ -94,7 +94,8 @@ services:
   philobiblos-worker:
     image: ${PHILOBIBLOS_IMAGE:-${SHELF_IMAGE:-philobiblos:0.1.0}}
     user: "${PHILOBIBLOS_WORKER_UID:-${SHELF_WORKER_UID:-61000}}:${PHILOBIBLOS_GID:-${SHELF_GID:-1000}}"
-    command: [ "node", "/app/worker/dist/main.js" ]
+    # --disable-sigusr1: a job's child must not open the worker's inspector with a signal (the worker refuses to start without it).
+    command: [ "node", "--disable-sigusr1", "/app/worker/dist/main.js" ]
     environment:
       PHILOBIBLOS_WORK_DIR: /work
     volumes: [ "./work/in:/work/in:ro,z", "./work/out:/work/out:z" ]

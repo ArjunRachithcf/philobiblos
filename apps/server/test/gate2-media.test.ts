@@ -7,6 +7,9 @@ import { join } from 'node:path';
 import { describe, expect, it } from 'vitest';
 import { jobTimeoutMs, paths, prepareDirs, writeAtomic } from '@philobiblos/contracts/media';
 import { HOLD_MARGIN_MS, runMediaJob } from '../src/media/client';
+import { noHoldAtStart } from '../src/media/client';
+
+noHoldAtStart(); // a server long started: test/gate3-media.test.ts checks the hold at start
 
 /** A worker that answers each job at once and forges its done marker (what a child with the worker's user could do). */
 function forger(root: string, written: { id: string; at: number }[]) {
