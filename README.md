@@ -10,6 +10,7 @@ in breadth and depth, and turns that into a monthly book order within a family b
 standalone with `docker compose up`.
 
 Start with [HANDOFF.md](HANDOFF.md), then [docs/spec.md](docs/spec.md) and [docs/adr/](docs/adr/). The logo and how to
-use it: [docs/brand/](docs/brand/GUIDELINES.md).
+use it: [docs/brand/](docs/brand/GUIDELINES.md). What each release holds: [CHANGELOG.md](CHANGELOG.md); how one is
+made: [docs/releasing.md](docs/releasing.md).
 
 Licensed under the [Apache License 2.0](LICENSE).
