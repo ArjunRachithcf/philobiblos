@@ -17,6 +17,13 @@ Status: **Accepted** · 2026-11-15
 >   ArjunRachithcf/homeward#253; refused until the edge sends it).
 > - **Considered**, magic links: Philobiblos may now send mail, but only a code that proves an address for a join rule.
 >   It is never a sign-in; the passkey still is.
+>
+> **Superseded in part** (2026-12-07, the first red-team round, docs/security.md):
+> - An admin's invite is never for a person who ever enrolled a passkey (`person.passkey_enrolled`, kept through a kid
+>   round trip): `philobiblos recover <handle>` on the server mends any adult who lost every passkey, not only an admin.
+> - A setup invite works only while no admin can sign in, checked in the enrolment's own transaction.
+> - Adding, changing or removing a person needs a fresh sign-in, and tells the other admins and the person.
+> - The session cookie is `__Host-philobiblos_session`; the older names are read once and cleared.
 
 **Decision**: Standalone Shelf signs people in with **passkeys only**; under HomersLab it trusts HomersLab's forwarded
 identity from the configured proxy only. There are no passwords anywhere.
