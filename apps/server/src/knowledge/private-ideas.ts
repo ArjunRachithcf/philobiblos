@@ -4,11 +4,11 @@
 //
 // Names (round 3): a private-only idea has its name to itself. Nothing joins it by name but its own person (a
 // confirmation, an import, the AI's tags for someone else make a new idea instead), and a name it holds is still free
-// for everyone else. idea.name is unique in the database, so such a second idea is stored with an invisible mark and a
-// number after its name (MARK); every answer the server sends drops them (app.ts), so nobody learns from a name that
-// another person's private idea has it. Should both become shared, the household sees two ideas of the same name, and
-// may merge them.
-import { isNotNull } from 'drizzle-orm';
+// for everyone else. Round 4: the name is stored clean, as people see it (a mark inside it showed through sorting,
+// search and the AI's prompts); what keeps two such ideas apart is `idea.name_dup`, unique with the name, a number
+// never sent, sorted or searched on. Should both become shared, the household sees two ideas of the same name, and may
+// merge them.
+import { eq, isNotNull } from 'drizzle-orm';
 import type { Db } from '../db/open';
 import * as t from '../db/schema';
 
@@ -36,17 +36,10 @@ export function ideasOnlyOf(db: Db, personId: string): string[] {
   return [...by].filter(([, privs]) => privs.every((p) => p === personId)).map(([idea]) => idea);
 }
 
-/** Marks a stored name kept apart from a same-named idea someone else cannot see: U+2063 and a number, never shown. */
-export const MARK = '\u2063';
-const MARKED = /\u2063\d+$/u;
-/** The name as people see it (the mark and its number dropped). */
-export const shownName = (stored: string) => stored.replace(MARKED, '');
-/** Drops every mark from an answer the server sends (app.ts onSend): a name never carries it out. */
-export const unmark = (text: string) => text.replace(/\u2063\d+/gu, '');
-
-/** A name for a new idea: `name` when no idea has it, else `name` marked with the smallest free number. */
-export function freeIdeaName(db: Db, name: string): string {
-  const taken = new Set(db.select({ n: t.idea.name }).from(t.idea).all().map((r) => r.n));
-  if (!taken.has(name)) return name;
-  for (let n = 2; ; n++) if (!taken.has(`${name}${MARK}${n}`)) return `${name}${MARK}${n}`;
+/** The `name_dup` for an idea to be named `name` (other than `except`): 0 when no other idea has it, else the smallest free. */
+export function freeNameDup(db: Db, name: string, except?: string): number {
+  const taken = new Set(db.select({ id: t.idea.id, d: t.idea.nameDup }).from(t.idea).where(eq(t.idea.name, name)).all().filter((r) => r.id !== except).map((r) => r.d));
+  let n = 0;
+  while (taken.has(n)) n++;
+  return n;
 }

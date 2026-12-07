@@ -5,7 +5,7 @@
 // it, kept whatever happens to the run): only that person sees its reason and decides it; for everyone else it does
 // not exist as a proposal (404, not 403: no hint that it is there). A decided private link still counts for scores (a
 // link between two books is the household's); others see a neutral reason in its place.
-import { freeIdeaName, hiddenIdeas, shownName } from './private-ideas';
+import { freeNameDup, hiddenIdeas } from './private-ideas';
 import { and, desc, eq, inArray, ne } from 'drizzle-orm';
 import { alias } from 'drizzle-orm/sqlite-core';
 import { ulid } from 'ulid';
@@ -145,17 +145,17 @@ export function editIdea(db: Db, ideaId: string, body: unknown, by: string | nul
     const name = typeof b.name === 'string' && b.name.length <= NAME_MAX ? plainName(b.name.replace(/[ \t]+/g, ' '), NAME_MAX) : null;
     if (!name) throw new KnowledgeError(400, `name: one line of 1 to ${NAME_MAX} characters`);
     // Only an idea the renamer can see takes the name from them (round 3): one hidden from them (someone else's private
-    // idea) neither refuses it nor shows; the renamed idea is then kept apart by a mark nobody sees (private-ideas.ts).
-    const same = db.select({ id: t.idea.id, name: t.idea.name }).from(t.idea).where(ne(t.idea.id, ideaId)).all().filter((i) => shownName(i.name) === name);
+    // idea) neither refuses it nor shows; the two are then kept apart by `name_dup`, never by the name (private-ideas.ts).
+    const same = db.select({ id: t.idea.id }).from(t.idea).where(and(ne(t.idea.id, ideaId), eq(t.idea.name, name))).all();
     if (same.some((i) => !hidden.has(i.id))) throw new KnowledgeError(409, 'another idea has that name: merge into it instead');
-    if (name === shownName(idea.name)) return { id: ideaId, name };
-    const stored = same.length ? freeIdeaName(db, name) : name;
+    if (name === idea.name) return { id: ideaId, name };
+    const dup = freeNameDup(db, name, ideaId);
     // Logged as merges are (GET /ideas/renames): who renamed the household's idea, from what, and when. A rename of an
     // idea only private rows use is its maker's to see, then and later.
     const priv = by && hiddenIdeas(db, '').has(ideaId) ? by : null;
     db.transaction((tx) => {
-      tx.update(t.idea).set({ name: stored }).where(eq(t.idea.id, ideaId)).run();
-      tx.insert(t.ideaRename).values({ id: ulid(), ideaId, fromName: idea.name, toName: stored, renamedBy: by, renamedAt: now.toISOString(), privateTo: priv }).run();
+      tx.update(t.idea).set({ name, nameDup: dup }).where(eq(t.idea.id, ideaId)).run();
+      tx.insert(t.ideaRename).values({ id: ulid(), ideaId, fromName: idea.name, toName: name, renamedBy: by, renamedAt: now.toISOString(), privateTo: priv }).run();
     });
     return { id: ideaId, name };
   }

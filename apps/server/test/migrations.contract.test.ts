@@ -325,4 +325,34 @@ describe('upgrades', () => {
     expect(client.prepare('SELECT run_id FROM sentence').get()).toEqual({ run_id: 'r1' });
     expect(JSON.stringify(client.prepare('SELECT * FROM ai_run').all())).not.toMatch(/[0-9a-f]{64}/);
   });
+
+  it('0035 makes idea again without its UNIQUE name: every row pointing at an idea is kept, and two may share a name (gate round 4)', () => {
+    const dir = join(mkdtempSync(join(tmpdir(), 'philobiblos-mig-')), 'drizzle');
+    cpSync(drizzleDir, dir, { recursive: true });
+    const journal = JSON.parse(readFileSync(join(dir, 'meta/_journal.json'), 'utf8')) as { entries: { tag: string }[] };
+    const before = journal.entries.findIndex((e) => e.tag === '0035_gate_round3');
+    expect(before).toBeGreaterThan(0);
+    writeFileSync(join(dir, 'meta/_journal.json'), JSON.stringify({ ...journal, entries: journal.entries.slice(0, before) }));
+    const client = new Database(':memory:');
+    client.pragma('foreign_keys = ON');
+    const db = drizzle(client);
+    migrate(db, { migrationsFolder: dir });
+    const at = '2026-12-01T00:00:00.000Z';
+    client.prepare(`INSERT INTO person (id, name, role) VALUES ('p', 'P', 'adult')`).run();
+    client.prepare(`INSERT INTO book (id, title, authors_json, audience, norm_key, created_at) VALUES ('b', 'B', '[]', 'adult', 'b', ?)`).run(at);
+    client.prepare(`INSERT INTO idea (id, name) VALUES ('i1', 'Markets'), ('i2', 'Value')`).run();
+    client.prepare(`UPDATE idea SET merged_into = 'i1' WHERE id = 'i2'`).run();
+    client.prepare(`INSERT INTO book_idea (book_id, idea_id, layer, confidence, state) VALUES ('b', 'i1', 'core', 1, 'confirmed')`).run();
+    client.prepare(`INSERT INTO idea_rename (id, idea_id, from_name, to_name, renamed_at) VALUES ('r', 'i1', 'Market', 'Markets', ?)`).run(at);
+    migrate(db, { migrationsFolder: drizzleDir });
+    expect(client.prepare('SELECT id, name, merged_into, name_dup FROM idea ORDER BY id').all()).toEqual([
+      { id: 'i1', name: 'Markets', merged_into: null, name_dup: 0 }, { id: 'i2', name: 'Value', merged_into: 'i1', name_dup: 0 },
+    ]);
+    expect(client.prepare('SELECT idea_id FROM book_idea').all()).toEqual([{ idea_id: 'i1' }]);
+    expect(client.pragma('foreign_key_check')).toEqual([]);
+    expect(client.pragma('foreign_keys', { simple: true })).toBe(1);
+    client.prepare(`INSERT INTO idea (id, name, name_dup) VALUES ('i3', 'Markets', 1)`).run();
+    expect(() => client.prepare(`INSERT INTO idea (id, name, name_dup) VALUES ('i4', 'Markets', 1)`).run()).toThrow(/UNIQUE/);
+    expect(() => client.prepare(`DELETE FROM idea WHERE id = 'i1'`).run()).toThrow(/FOREIGN KEY/);
+  });
 });

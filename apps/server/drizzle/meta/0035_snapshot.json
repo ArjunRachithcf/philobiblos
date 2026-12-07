@@ -1,7 +1,7 @@
 {
   "version": "6",
   "dialect": "sqlite",
-  "id": "af81ea6f-4782-44f8-a4f1-30160720f62e",
+  "id": "c4c8ea94-df76-4348-b030-566bc7b7b9bc",
   "prevId": "be87b5b6-1bf7-4332-85b1-b8c19a8d6e25",
   "tables": {
     "ai_run": {
@@ -1498,13 +1498,22 @@
           "primaryKey": false,
           "notNull": false,
           "autoincrement": false
+        },
+        "name_dup": {
+          "name": "name_dup",
+          "type": "integer",
+          "primaryKey": false,
+          "notNull": true,
+          "autoincrement": false,
+          "default": 0
         }
       },
       "indexes": {
-        "idea_name_unique": {
-          "name": "idea_name_unique",
+        "idea_name_dup": {
+          "name": "idea_name_dup",
           "columns": [
-            "name"
+            "name",
+            "name_dup"
           ],
           "isUnique": true
         }

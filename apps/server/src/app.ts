@@ -1,6 +1,5 @@
 // The Fastify app: /api (contracts/openapi.yaml) and, when built, the web app's static files.
-import { MARK, unmark } from './knowledge/private-ideas';
-import { BODY_DEADLINE_MS, BODY_TIMERS, SPARED } from './net/body-deadline';
+import { BODY_DEADLINE_MS, BODY_TIMERS, SOCKET_IDLE_MS, SPARED } from './net/body-deadline';
 import { existsSync } from 'node:fs';
 import Fastify, { type FastifyInstance } from 'fastify';
 import fastifyCookie from '@fastify/cookie';
@@ -63,9 +62,9 @@ export interface BuiltApp {
 }
 
 
-export { BODY_DEADLINE_MS } from './net/body-deadline';
+export { BODY_DEADLINE_MS, SOCKET_IDLE_MS } from './net/body-deadline';
 
-export interface AppOptions { bodyDeadlineMs?: number; connectors?: Registry; ai?: AiJobOptions; push?: Egress; logger?: boolean; shareLimits?: Partial<typeof SHARE_LIMITS>; webauthn?: WebAuthn; jobs?: Partial<JobDeps>; media?: typeof runMediaJob; shareRetryMs?: number;
+export interface AppOptions { bodyDeadlineMs?: number; socketIdleMs?: number; connectors?: Registry; ai?: AiJobOptions; push?: Egress; logger?: boolean; shareLimits?: Partial<typeof SHARE_LIMITS>; webauthn?: WebAuthn; jobs?: Partial<JobDeps>; media?: typeof runMediaJob; shareRetryMs?: number;
   /** Tests only: the book client's lookup (so nothing is looked up for real). */
   egress?: Pick<EgressOptions, 'resolve'>;
   /** Tests only: the mailbox's OAuth token client (their own provider) and clock. */
@@ -100,6 +99,8 @@ export async function buildApp(cfg: Config, db: Db, opts: AppOptions = {}): Prom
     // second), plus a margin: Node checks this only every 30 s. Fastify has no per-route form of it; every other route's
     // body is at most 1 MB.
     requestTimeout: SHARE_UPLOADS.deadlineMs + 60_000,
+    // Nothing read or written for SOCKET_IDLE_MS: the socket is destroyed (round 4: a reader that stops reading).
+    connectionTimeout: opts.socketIdleMs ?? SOCKET_IDLE_MS,
   });
   // A request's body must have arrived within BODY_DEADLINE_MS (gate round 2: a body sent a byte at a time held a
   // connection for the six minutes requestTimeout allows, and enough of them held the server). The timer runs until the
@@ -119,8 +120,6 @@ export async function buildApp(cfg: Config, db: Db, opts: AppOptions = {}): Prom
   app.addHook('onSend', async (req, reply) => {
     if (!req.raw.complete && !SPARED.has(req.raw)) void reply.header('connection', 'close');
   });
-  // An idea's name kept apart from another person's private one carries a mark nobody may see (knowledge/private-ideas.ts).
-  app.addHook('onSend', async (_req, _reply, payload) => (typeof payload === 'string' && payload.includes(MARK) ? unmark(payload) : payload));
   app.addHook('onResponse', async (req) => {
     // Answered, the body still coming: nothing more is read from this connection.
     if (!req.raw.complete && !SPARED.has(req.raw)) req.raw.socket.destroy();

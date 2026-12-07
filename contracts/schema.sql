@@ -210,9 +210,11 @@ CREATE TABLE reading (                     -- one person's relationship with a b
 -- Knowledge --------------------------------------------------------------
 CREATE TABLE idea (
   id        TEXT PRIMARY KEY NOT NULL,
-  name      TEXT NOT NULL UNIQUE,
-  merged_into TEXT REFERENCES idea(id)
+  name      TEXT NOT NULL,              -- as people see it, never marked
+  merged_into TEXT REFERENCES idea(id),
+  name_dup  INTEGER NOT NULL DEFAULT 0  -- 0, or what keeps apart a name another person's hidden idea holds (round 4)
 );
+CREATE UNIQUE INDEX idea_name_dup ON idea (name, name_dup);
 
 CREATE TABLE book_idea (
   book_id    TEXT NOT NULL REFERENCES book(id) ON DELETE CASCADE,

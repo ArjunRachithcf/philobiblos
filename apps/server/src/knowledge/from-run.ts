@@ -7,7 +7,7 @@
 //
 // A name the AI made up is only a proposal (idea_proposal): it becomes an idea, and joins the household's vocabulary
 // that later prompts carry, only when a person confirms it (confirmIdeaProposal).
-import { freeIdeaName, hiddenIdeas, shownName } from './private-ideas';
+import { freeNameDup, hiddenIdeas } from './private-ideas';
 import { and, eq } from 'drizzle-orm';
 import { ulid } from 'ulid';
 import type { Db } from '../db/open';
@@ -65,7 +65,7 @@ export function proposeFromImport(db: Db, imp: { id: string; importedBy: string 
   return n;
 }
 
-const norm = (s: string) => shownName(s).normalize('NFKC').toLowerCase().replace(/\s+/g, ' ').trim();
+const norm = (s: string) => s.normalize('NFKC').toLowerCase().replace(/\s+/g, ' ').trim();
 
 /**
  * The idea of that name as it reads now (merges followed), or null: never a new one. `forWhom`: whose rows will use it
@@ -89,7 +89,7 @@ export function knownIdea(db: Db, name: string, forWhom = ''): string | null {
 export function confirmIdeaProposal(db: Db, p: typeof t.ideaProposal.$inferSelect, layer: ProposedBookIdea['layer'], by: string, now: Date): string {
   return db.transaction((tx) => {
     let ideaId = knownIdea(tx as unknown as Db, p.name, p.privateTo ?? '');
-    if (!ideaId) { ideaId = ulid(); tx.insert(t.idea).values({ id: ideaId, name: freeIdeaName(tx as unknown as Db, p.name) }).run(); }
+    if (!ideaId) { ideaId = ulid(); tx.insert(t.idea).values({ id: ideaId, name: p.name, nameDup: freeNameDup(tx as unknown as Db, p.name) }).run(); }
     const at = now.toISOString();
     const row = tx.select().from(t.bookIdea).where(and(eq(t.bookIdea.bookId, p.bookId), eq(t.bookIdea.ideaId, ideaId))).get();
     // A row of that idea private to someone else stays theirs to decide.

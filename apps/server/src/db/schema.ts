@@ -266,9 +266,14 @@ export const reading = sqliteTable('reading', {
 // Knowledge --------------------------------------------------------------
 export const idea = sqliteTable('idea', {
   id: text('id').primaryKey(),
-  name: text('name').notNull().unique(),
+  name: text('name').notNull(),
   mergedInto: text('merged_into').references((): AnySQLiteColumn => idea.id),
-});
+  /**
+   * 0, or what keeps apart an idea named as another someone cannot see (round 4, knowledge/private-ideas.ts): the name
+   * itself stays as people see it. Never sent, never sorted or searched on.
+   */
+  nameDup: integer('name_dup').notNull().default(0),
+}, (t) => [uniqueIndex('idea_name_dup').on(t.name, t.nameDup)]);
 
 export const bookIdea = sqliteTable('book_idea', {
   bookId: text('book_id').notNull().references(() => book.id, { onDelete: 'cascade' }),

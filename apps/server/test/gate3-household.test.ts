@@ -15,7 +15,6 @@ import { loadConfig, type Config } from '../src/config';
 import { openDb, type Db } from '../src/db/open';
 import * as t from '../src/db/schema';
 import { CHANGES_PAGE, recordChange } from '../src/household/changes';
-import { MARK } from '../src/knowledge/private-ideas';
 import { PEOPLE_PUSH, peopleNotifier } from '../src/push/push';
 import { ORIGIN, fakeWebAuthn } from './helpers';
 
@@ -59,7 +58,7 @@ const keys = () => {
 };
 
 describe('gate round 3 (household 1): 0034 counts every trace of a person acting as themselves', () => {
-  it('takeaways (also set aside), imports, devices, inbox decisions, AI runs of their takeaways, filters, networks, a first visit', () => {
+  it('takeaways (also set aside), imports, devices, inbox decisions, AI runs of their takeaways, filters, networks', () => {
     const traces: [string, () => void][] = [
       ['takeaway', () => db.insert(t.reading).values({ personId: 'p_x0', bookId: 'b1', status: 'read', takeaway: 'mine', updatedAt: now() }).run()],
       ['hidden', () => db.insert(t.reading).values({ personId: 'p_x1', bookId: 'b1', status: 'read', hiddenTakeaway: 'mine', updatedAt: now() }).run()],
@@ -69,7 +68,6 @@ describe('gate round 3 (household 1): 0034 counts every trace of a person acting
       ['ai run', () => db.insert(t.aiRun).values({ id: 'r', job: 'proposeLinks', provider: 'ollama', model: 'm', promptVersion: '1', inputHash: 'h', startedAt: now(), takeawaysOf: 'p_x5' }).run()],
       ['filter', () => db.insert(t.savedFilter).values({ id: 'sf', personId: 'p_x6', name: 'f', q: 'x', createdAt: now() }).run()],
       ['network', () => db.insert(t.homeNetwork).values({ cidr: '192.168.1.0/24', addedBy: 'p_x7', addedAt: now() }).run()],
-      ['first visit', () => db.update(t.person).set({ firstVisitAt: now() }).where(eq(t.person.id, 'p_x8')).run()],
     ];
     db.insert(t.person).values([...traces.keys(), traces.length].map((i) => ({ id: `p_x${i}`, name: `X${i}`, role: 'adult' as const, handle: `x${i}` }))).run();
     for (const [, make] of traces) make();
@@ -78,6 +76,12 @@ describe('gate round 3 (household 1): 0034 counts every trace of a person acting
     db.$client.exec(sql.split('--> statement-breakpoint').map((x) => x.trim()).find((x) => x.startsWith('UPDATE `person`'))!);
     const flags = [...traces.keys(), traces.length].map((i) => db.select().from(t.person).where(eq(t.person.id, `p_x${i}`)).get()!.passkeyEnrolled);
     expect(flags).toEqual([...traces.map(() => 1), 0]); // the last one never acted as themselves
+  });
+  it('a first visit is no trace (round 4): people an admin added or imported have one too', () => {
+    db.insert(t.person).values({ id: 'p_added', name: 'Added', role: 'adult', handle: 'added', firstVisitAt: now() }).run();
+    const sql = readFileSync(new URL('../drizzle/0034_gate_round2.sql', import.meta.url), 'utf8');
+    db.$client.exec(sql.split('--> statement-breakpoint').map((x) => x.trim()).find((x) => x.startsWith('UPDATE `person`'))!);
+    expect(db.select().from(t.person).where(eq(t.person.id, 'p_added')).get()!.passkeyEnrolled).toBe(0);
   });
 });
 
@@ -91,13 +95,12 @@ describe('gate round 3 (household 2, 3): a private-only idea lives in its own pe
     expect((await call('PUT', '/idea-proposals/ip1', cookie('p_sam'), { state: 'confirmed' })).status).toBe(200);
     db.insert(t.idea).values({ id: 'i_pub', name: 'Markets' }).run();
     const right = await call('PATCH', '/ideas/i_pub', cookie('p_eve'), { name: 'Grief after my divorce' });
+    // Both kept, each under its clean name: Sam's untouched, Eve's apart by name_dup (round 4).
+    expect(db.select().from(t.idea).all().filter((i) => i.name === 'Grief after my divorce').map((i) => i.nameDup).sort()).toEqual([0, 1]);
     const wrong = await call('PATCH', '/ideas/i_pub', cookie('p_eve'), { name: 'Grief after my wedding' });
     expect([right.status, wrong.status]).toEqual([200, 200]);
     expect(right.body).toContain('"Grief after my divorce"');
-    expect(right.body).not.toContain(MARK);
-    // Both kept: Sam's untouched, Eve's stored with an unseen mark.
-    expect(db.select().from(t.idea).all().filter((i) => i.name.startsWith('Grief after my divorce'))).toHaveLength(1);
-    // A visible idea's name is still refused.
+        // A visible idea's name is still refused.
     db.insert(t.idea).values({ id: 'i_pub2', name: 'Economics' }).run();
     expect((await call('PATCH', '/ideas/i_pub2', cookie('p_eve'), { name: 'Grief after my wedding' })).status).toBe(409);
   });
@@ -109,7 +112,6 @@ describe('gate round 3 (household 2, 3): a private-only idea lives in its own pe
     privateIdea('ip2', 'b2', 'grief', 'p_eve');
     const eves = await call('PUT', '/idea-proposals/ip2', cookie('p_eve'), { state: 'confirmed' });
     expect(eves.status).toBe(200);
-    expect(eves.body).not.toContain(MARK);
     const links = db.select().from(t.bookIdea).all();
     const ideaOf = (b: string) => links.find((l) => l.bookId === b)!.ideaId;
     expect(ideaOf('b2')).not.toBe(ideaOf('b1'));
@@ -119,7 +121,6 @@ describe('gate round 3 (household 2, 3): a private-only idea lives in its own pe
     // Eve's own idea answers its name, never the mark.
     const mine = await call('GET', '/ideas', cookie('p_eve'));
     expect(mine.body).toContain('grief');
-    expect(mine.body).not.toContain(MARK);
     expect(mine.body).not.toContain('Grief"');
   });
 });
