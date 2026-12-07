@@ -37,7 +37,7 @@ beforeEach(async () => {
 });
 afterEach(() => app.close());
 
-const cookie = (personId: string, at?: Date) => `philobiblos_session=${createSession(db, personId, null, at).token}`;
+const cookie = (personId: string, at?: Date) => `__Host-philobiblos_session=${createSession(db, personId, null, at).token}`;
 const stale = (personId: string) => cookie(personId, new Date(Date.now() - 2 * 3_600_000));
 async function call(method: string, url: string, c: string | undefined, body?: unknown, extra: Record<string, string> = {}) {
   const r = await app.inject({ method: method as 'GET', url: `/api${url}`, headers: { origin: ORIGIN, ...(c ? { cookie: c } : {}), ...(body !== undefined ? { 'content-type': 'application/json' } : {}), ...extra }, payload: body === undefined ? undefined : JSON.stringify(body) });

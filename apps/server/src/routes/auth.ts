@@ -7,7 +7,7 @@ import type { Db } from '../db/open';
 import * as t from '../db/schema';
 import { findInvite, openRecovery, removeSetupLink, spendInvites, useInvite } from '../auth/invites';
 import { clearSessionCookies, endRequestSessions, requestSession, startSession } from '../auth/cookie';
-import { passkeyLabel, passkeyRow, type Challenges, type WebAuthn } from '../auth/webauthn';
+import { SignInSteps, passkeyLabel, passkeyRow, type Challenges, type WebAuthn } from '../auth/webauthn';
 import { getPerson, setupNeeded, suggestHandle, view } from '../household/people';
 import { anyPerson, lapseWaiting } from '../household/waiting';
 import { arriveFromEdge } from '../household/edge-mail';
@@ -17,10 +17,10 @@ import { clientKey } from '../net/proxy';
 
 const limited = { auth: 'public' as const, rateLimit: { max: 20, timeWindow: '1 minute' } };
 
-export async function authRoutes(app: FastifyInstance, cfg: Config, db: Db, webauthn: WebAuthn, challenges: Challenges, joined?: () => void) {
+export async function authRoutes(app: FastifyInstance, cfg: Config, db: Db, webauthn: WebAuthn, challenges: Challenges, joined?: () => void, signInSteps: SignInSteps = new SignInSteps()) {
   // Who a sign-in step is for, for the challenge store's per-client cap (auth/webauthn.ts Challenges).
   const client = (req: FastifyRequest) => clientKey(cfg.trustedProxy, req.socket.remoteAddress, req.headers['x-forwarded-for']);
-  const full = (reply: FastifyReply) => reply.code(429).send({ error: 'too many sign-in steps are waiting: try again in a few minutes' });
+  const full = (reply: FastifyReply) => reply.code(429).send({ error: 'too many sign-in steps at once: try again in a few minutes' });
   const standaloneOnly = (reply: FastifyReply) => {
     if (cfg.mode === 'standalone') return true;
     void reply.code(404).send({ error: 'Homeward signs people in' });
@@ -133,16 +133,16 @@ export async function authRoutes(app: FastifyInstance, cfg: Config, db: Db, weba
 
   app.post('/auth/sign-in/options', { config: limited }, async (req, reply) => {
     if (!standaloneOnly(reply)) return;
+    // Stateless (auth/webauthn.ts SignInSteps): nothing is kept until the step is redeemed, so no flood fills anything.
     const { challenge, options } = await webauthn.authenticationOptions();
-    const challengeId = challenges.put({ challenge, kind: 'sign-in' }, Date.now(), client(req));
-    if (!challengeId) return full(reply);
-    return { challengeId, options };
+    return { challengeId: signInSteps.issue(challenge, client(req)), options };
   });
 
   app.post<{ Body: { challengeId?: unknown; response?: unknown } }>('/auth/sign-in/verify', { config: limited }, async (req, reply) => {
     if (!standaloneOnly(reply)) return;
-    const pending = challenges.take(req.body?.challengeId, 'sign-in');
-    if (!pending) return reply.code(401).send({ error: 'this sign-in step expired; start again' });
+    const challenge = signInSteps.redeem(req.body?.challengeId, client(req));
+    if (challenge === 'full') return full(reply);
+    if (!challenge) return reply.code(401).send({ error: 'this sign-in step expired; start again' });
     const id = webauthn.credentialId(req.body?.response);
     const key = id ? db.select().from(t.passkey).where(eq(t.passkey.id, id)).get() : undefined;
     // A waiting person signs in too, to the one "waiting" page (the auth hook answers them nothing else).
@@ -153,7 +153,7 @@ export async function authRoutes(app: FastifyInstance, cfg: Config, db: Db, weba
     // A request unanswered for 7 days lapsed: its person goes, and the passkey signs no one in.
     if (hasLapsed(p)) { lapseWaiting(db); return refuse(); }
     const ok = await webauthn.verifyAuthentication({
-      response: req.body?.response, challenge: pending.challenge,
+      response: req.body?.response, challenge,
       credential: { id: key.id, publicKey: key.publicKey, counter: key.counter, transports: JSON.parse(key.transportsJson) as string[] },
     });
     if (!ok) return refuse();

@@ -60,7 +60,10 @@ export interface BuiltApp {
   imports: ImportLookups;
 }
 
-export interface AppOptions { connectors?: Registry; ai?: AiJobOptions; push?: Egress; logger?: boolean; shareLimits?: Partial<typeof SHARE_LIMITS>; webauthn?: WebAuthn; jobs?: Partial<JobDeps>; media?: typeof runMediaJob; shareRetryMs?: number;
+/** How long any request but a share's upload may take to send its body. */
+export const BODY_DEADLINE_MS = 30_000;
+
+export interface AppOptions { bodyDeadlineMs?: number; connectors?: Registry; ai?: AiJobOptions; push?: Egress; logger?: boolean; shareLimits?: Partial<typeof SHARE_LIMITS>; webauthn?: WebAuthn; jobs?: Partial<JobDeps>; media?: typeof runMediaJob; shareRetryMs?: number;
   /** Tests only: the book client's lookup (so nothing is looked up for real). */
   egress?: Pick<EgressOptions, 'resolve'>;
   /** Tests only: the mailbox's OAuth token client (their own provider) and clock. */
@@ -95,6 +98,18 @@ export async function buildApp(cfg: Config, db: Db, opts: AppOptions = {}): Prom
     // second), plus a margin: Node checks this only every 30 s. Fastify has no per-route form of it; every other route's
     // body is at most 1 MB.
     requestTimeout: SHARE_UPLOADS.deadlineMs + 60_000,
+  });
+  // A request's body must have arrived within BODY_DEADLINE_MS (gate round 2: a body sent a byte at a time held a
+  // connection for the six minutes requestTimeout allows, and enough of them held the server). A share's upload has
+  // its own deadline and idle limit (shares.ts SHARE_UPLOADS), so it is the one route left to them.
+  const bodyDeadline = opts.bodyDeadlineMs ?? BODY_DEADLINE_MS;
+  app.addHook('onRequest', (req, reply, done) => {
+    if (req.method === 'POST' && req.url.split('?')[0] === '/api/shares') { done(); return; }
+    const timer = setTimeout(() => { if (!req.raw.complete) req.raw.socket.destroy(); }, bodyDeadline);
+    timer.unref();
+    reply.raw.once('close', () => clearTimeout(timer));
+    req.raw.once('end', () => clearTimeout(timer));
+    done();
   });
   // Every response: no framing, no sniffing, no referrer, scripts and styles from Philobiblos only, nothing from the network
   // on page render (ADR 0003, ADR 0009).

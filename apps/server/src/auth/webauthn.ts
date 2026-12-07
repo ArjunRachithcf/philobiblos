@@ -5,7 +5,7 @@ import {
   generateAuthenticationOptions, generateRegistrationOptions, verifyAuthenticationResponse, verifyRegistrationResponse,
   type AuthenticationResponseJSON, type AuthenticatorTransport, type RegistrationResponseJSON,
 } from '@simplewebauthn/server';
-import { randomBytes } from 'node:crypto';
+import { createHmac, randomBytes, timingSafeEqual } from 'node:crypto';
 import type { Config } from '../config';
 
 export interface NewCredential { id: string; publicKey: Uint8Array; counter: number; transports: string[]; backedUp: boolean }
@@ -98,8 +98,8 @@ export interface Pending {
 export const CHALLENGE_LIMITS = { max: 1000, perClient: 20 } as const;
 
 /**
- * One-time challenges, 5 minutes. Two stores apart, so sign-ins and enrolments (invites, join links) never push each
- * other out: 'sign-in', and 'enrol' with 'join'. Each holds at most `max` waiting, and each client (`put`'s `client`,
+ * One-time challenges, 5 minutes, for enrolments (invites, join links): 'enrol' with 'join'. Sign-ins no longer wait
+ * here (SignInSteps, below: stateless); the 'sign-in' store is kept for the kind's tests. Each holds at most `max` waiting, and each client (`put`'s `client`,
  * routes key it by net/proxy.ts addressKey) at most `perClient`; past either, `put` refuses (null: the route answers 429)
  * and nothing waiting is ever dropped for a newcomer, so a flood from many addresses cannot evict someone's step.
  */
@@ -135,5 +135,44 @@ export class Challenges {
     if (!f) return null;
     f.m.delete(id);
     return f.p.kind === kind && f.p.expires > now ? f.p : null;
+  }
+}
+
+/** How long a sign-in step lasts: the WebAuthn ceremony's own timeout, with room for a slow authenticator. */
+export const SIGN_IN_STEP_MS = 120_000;
+/** The most redeemed steps remembered (until they expire, for replay): past it, a redemption is refused, never forgotten. */
+export const SIGN_IN_USED_MAX = 50_000;
+
+/**
+ * Sign-in steps without server state (gate round 2): a store of waiting steps, however capped, let anyone fill it and
+ * keep the household from signing in. The step id carries its challenge and expiry, with an HMAC over both and the
+ * client's key (net/proxy.ts clientKey) under a secret made at start; only redeemed ids are remembered, until they
+ * expire, so each works once. A restart forgets the secret: steps under way start again.
+ */
+export class SignInSteps {
+  private readonly secret = randomBytes(32);
+  private readonly used = new Map<string, number>();
+  constructor(private readonly ttlMs = SIGN_IN_STEP_MS, private readonly usedMax = SIGN_IN_USED_MAX) {}
+  private mac(body: string, client: string) { return createHmac('sha256', this.secret).update(`${body}\n${client}`).digest('base64url'); }
+  issue(challenge: string, client: string, now = Date.now()): string {
+    const body = Buffer.from(JSON.stringify({ c: challenge, e: now + this.ttlMs })).toString('base64url');
+    return `${body}.${this.mac(body, client)}`;
+  }
+  /** The step's challenge, once, for the client it was issued to and before it expires; else null ('full' when too many were redeemed lately). */
+  redeem(id: unknown, client: string, now = Date.now()): string | null | 'full' {
+    if (typeof id !== 'string' || id.length > 1024) return null;
+    const [body, mac, extra] = id.split('.');
+    if (!body || !mac || extra !== undefined) return null;
+    const want = Buffer.from(this.mac(body, client));
+    const got = Buffer.from(mac);
+    if (want.length !== got.length || !timingSafeEqual(want, got)) return null;
+    let step: { c?: unknown; e?: unknown };
+    try { step = JSON.parse(Buffer.from(body, 'base64url').toString('utf8')) as typeof step; } catch { return null; }
+    if (typeof step.c !== 'string' || typeof step.e !== 'number' || step.e <= now || step.e > now + this.ttlMs) return null;
+    for (const [k, e] of this.used) if (e <= now) this.used.delete(k);
+    if (this.used.has(body)) return null;
+    if (this.used.size >= this.usedMax) return 'full';
+    this.used.set(body, step.e);
+    return step.c;
   }
 }
