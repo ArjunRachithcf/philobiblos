@@ -131,7 +131,7 @@ export async function refreshMail(db: Db, cfg: MailJobConfig, deps: MailDeps = {
   }
   const folder = cfg.imap.folder;
   let verified = 0, notVerified = 0, already = 0;
-  const pdfText = deps.pdfText ?? ((pdf: Uint8Array) => runMediaJob(cfg.workDir ?? null, 'pdf.text', pdf));
+  const pdfText = deps.pdfText ?? ((pdf: Uint8Array) => runMediaJob(cfg.workDir ?? null, 'pdf.text', pdf, { owner: 'mail' }));
   const done = new Set<string>();
   const row = (key: string, v: { kind: string; parsedJson: string | null; authJson: string; accepted: number; parserVersion?: string }, tx: Pick<Db, 'insert'> = db) => {
     const w = { parserVersion: PARSER_VERSION, seenAt: now().toISOString(), ...v };

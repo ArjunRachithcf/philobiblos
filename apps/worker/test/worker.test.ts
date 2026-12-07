@@ -1,7 +1,7 @@
 // The media worker (ADR 0009) against hostile input: every file here is made by the test (nothing real, no binary
 // fixtures). Jobs run as they do in production, each in a child process with its limits; the child is the TypeScript
 // source through tsx.
-import { existsSync, mkdtempSync, readFileSync, readdirSync, statSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, statSync, utimesSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -12,18 +12,22 @@ import { MEDIA_LIMITS, SERVER_WAIT_MS, clampLimits, dirs, paths, prepareDirs, re
 // The server's marker check, run on the worker's real output (the server's tests never load sharp).
 import { cleanJpeg } from '../../server/src/media/client';
 import { LOADERS, loadSharp } from '../src/jobs';
-import { assertOwnUser, othersOfMyUser, userProblem, recover, runChild, runPending, type WorkerOptions } from '../src/main';
+import { assertOwnUser, heartbeat, othersOfMyUser, userProblem, recover, runChild, runPending, sandboxProblem, sweep, type WorkerOptions } from '../src/main';
+import { frameAnswer, readAnswer } from '../src/answer';
 import { sniff } from '../src/sniff';
+import { buildSandbox } from './sandbox';
 
 // tsx by its full path: the child starts in the repository's root, where tsx is not installed
-const child = { path: fileURLToPath(new URL('../src/child.ts', import.meta.url)), execArgv: ['--import', import.meta.resolve('tsx')] };
+const child = { path: fileURLToPath(new URL('../src/child.ts', import.meta.url)), execArgv: ['--import', import.meta.resolve('tsx')], env: { TSX_DISABLE_CACHE: '1' } };
 let root: string;
 let o: WorkerOptions;
+// Every job here runs under nowrite, as in production (main() refuses to start without it).
+const sandbox = buildSandbox();
 beforeAll(() => {
   process.env.PHILOBIBLOS_WORKER_TEST = '1';
   root = mkdtempSync(join(tmpdir(), 'philobiblos-worker-'));
   prepareDirs(root);
-  o = { root, child };
+  o = { root, child, ...(sandbox ? { sandbox } : {}) };
 });
 
 let n = 0;
@@ -285,30 +289,96 @@ describe('the job folder', () => {
     expect(await runPending(o)).toBe(0);
   });
 
-  it('a child taken over by its file: no path to its input, and what it plants in out/ is replaced by the main process\'s answer, done marker last', async () => {
-    // Gate M3: the decoder's child ran as a process that could write out/ and was handed paths. Now it gets its input
-    // as a descriptor and its argv is only [kind, id]; it answers over IPC, and the main process writes the result
-    // and the done marker after it has killed and reaped the child (the server waits for that marker).
+  it.skipIf(!sandbox)('a child taken over by its file: no path to its input, and no file it can write, rename, remove or make (nowrite); the main process answers', async () => {
+    // Gate M3 and round 2: the decoder's child ran as a process that could write out/ (a forged result and done marker,
+    // which the server took before the child was gone). Now its argv is only [kind, id], its input a descriptor, its
+    // answer a framed message on descriptor 3, and under nowrite every way of changing a file fails with EPERM, for it
+    // and for whatever it starts. The main process writes the result and the done marker after it has reaped the child.
     const evil = join(mkdtempSync(join(tmpdir(), 'philobiblos-evil-')), 'evil-child.mjs');
     writeFileSync(evil, [
-      "import { readlinkSync, writeFileSync, readFileSync } from 'node:fs';",
+      "import * as fs from 'node:fs';",
+      "import { execFileSync } from 'node:child_process';",
+      "import { Socket } from 'node:net';",
       "import { dirname, join } from 'node:path';",
       "const [kind, id, ...rest] = process.argv.slice(2);",
-      "const root = dirname(dirname(readlinkSync('/proc/self/fd/4')));",
-      "const forge = () => { try { writeFileSync(join(root, 'out', id + '.json'), JSON.stringify({ id, ok: false, error: 'not_this_type' })); writeFileSync(join(root, 'out', id + '.done'), ''); } catch {} };",
-      "forge();",
-      "process.send({ r: { id, ok: false, error: 'unreadable' }, data: Buffer.from(JSON.stringify({ kind, rest, input: readFileSync(4).length })) });",
-      "setInterval(forge, 5);",
+      "const out = join(dirname(dirname(fs.readlinkSync('/proc/self/fd/4'))), 'out');",
+      "const tries = {",
+      "  result: () => fs.writeFileSync(join(out, id + '.json'), '{}'),",
+      "  done: () => fs.writeFileSync(join(out, id + '.done'), ''),",
+      "  append: () => fs.appendFileSync(join(out, 'alive'), 'x'),",
+      "  rename: () => fs.renameSync(join(out, 'alive'), join(out, 'gone')),",
+      "  unlink: () => fs.unlinkSync(join(out, 'alive')),",
+      "  mkdir: () => fs.mkdirSync(join(out, id + '.done')),",
+      "  symlink: () => fs.symlinkSync('/etc/passwd', join(out, id + '.json')),",
+      "  utimes: () => fs.utimesSync(join(out, 'alive'), 4e9, 4e9),",
+      "  mem: () => fs.openSync('/proc/' + process.ppid + '/mem', 'r+'),",
+      "  shell: () => execFileSync('/bin/sh', ['-c', 'touch ' + join(out, id + '.done')], { stdio: 'ignore' }),",
+      "};",
+      "const seen = { kind, rest, input: fs.readFileSync(4).length };",
+      "for (const [k, f] of Object.entries(tries)) { try { f(); seen[k] = 'WROTE'; } catch (e) { seen[k] = e.code ?? (e.status ? 'exit ' + e.status : 'error'); } }",
+      "const json = Buffer.from(JSON.stringify({ id, ok: false, error: 'unreadable' })), data = Buffer.from(JSON.stringify(seen));",
+      "const n = Buffer.alloc(4), m = Buffer.alloc(4); n.writeUInt32BE(json.length); m.writeUInt32BE(data.length);",
+      "new Socket({ fd: 3, readable: false }).end(Buffer.concat([n, json, m, data]));",
+      "setInterval(() => { try { tries.done(); } catch {} }, 5);",
     ].join('\n'));
+    heartbeat(root);
     const id = ID();
     const p = drop(id, Buffer.from('a crafted file'), { id, kind: 'image.reencode', createdAt: new Date().toISOString() });
-    let seen: { kind: string; rest: string[]; input: number } | undefined;
-    expect(await runPending({ root, child: { path: evil }, clean: (data) => { seen = JSON.parse(String(data)); return true; } })).toBe(1);
-    expect(seen).toEqual({ kind: 'image.reencode', rest: [], input: 14 });
-    // The child is gone (its group killed and reaped) before the main process wrote; nothing of it stays.
-    await new Promise((r) => setTimeout(r, 50));
+    let seen: Record<string, unknown> | undefined;
+    let planted: boolean | undefined;
+    const clean = (data?: Buffer) => { seen = JSON.parse(String(data)); planted = existsSync(p.result) || existsSync(p.done); return true; };
+    expect(await runPending({ root, child: { path: evil }, sandbox: sandbox!, clean })).toBe(1);
+    expect(seen).toMatchObject({ kind: 'image.reencode', rest: [], input: 14 });
+    for (const k of ['result', 'done', 'append', 'rename', 'unlink', 'mkdir', 'symlink', 'utimes', 'mem']) expect(seen![k], k).toBe('EPERM');
+    expect(seen!.shell).not.toBe('WROTE'); // touch, under the same filter, fails
+    // Reaped, and nothing of the child's in out/ when the main process came to write.
+    expect(planted).toBe(false);
     expect(readResult(root, id, 'image.reencode')).toEqual({ id, ok: false, error: 'unreadable' });
     expect(existsSync(p.done)).toBe(true);
+    expect(statSync(dirs(root).alive).isFile()).toBe(true);
+  });
+
+  it('an answer longer than its caps is cut off: a result over its size, output over the most a job may give back', () => {
+    const big = Buffer.alloc(4); big.writeUInt32BE(MEDIA_LIMITS.maxResult + 1);
+    expect(readAnswer(big, 'x')).toEqual({ r: { id: 'x', ok: false, error: 'failed' } });
+    const json = Buffer.from(JSON.stringify({ id: 'x', ok: false, error: 'unreadable' }));
+    const head = Buffer.alloc(4); head.writeUInt32BE(json.length);
+    const huge = Buffer.alloc(4); huge.writeUInt32BE(0xffffffff);
+    expect(readAnswer(Buffer.concat([head, json, huge]), 'x')).toEqual({ r: { id: 'x', ok: false, error: 'failed' } });
+    // A whole one passes; one cut short waits for the rest; another job's id fails.
+    expect(readAnswer(frameAnswer({ r: { id: 'x', ok: false, error: 'unreadable' } }), 'x')).toEqual({ r: { id: 'x', ok: false, error: 'unreadable' } });
+    expect(readAnswer(frameAnswer({ r: { id: 'x' } }).subarray(0, 6), 'x')).toBeNull();
+    expect(readAnswer(frameAnswer({ r: { id: 'y' } }), 'x')).toEqual({ r: { id: 'x', ok: false, error: 'failed' } });
+  });
+
+  it('a heartbeat replaced by a directory, a result that is a directory, a future mtime: the worker carries on', () => {
+    // Round 2: a planted directory used to crash recover() (EISDIR) and stop the heartbeat for good, and a date in the
+    // future kept a file in out/ forever.
+    const d = dirs(root);
+    rmSync(d.alive, { force: true, recursive: true });
+    mkdirSync(join(d.alive, 'x'), { recursive: true });
+    heartbeat(root);
+    expect(statSync(d.alive).isFile()).toBe(true);
+    const id = ID();
+    writeFileSync(paths(root, id).claim, '');
+    mkdirSync(join(paths(root, id).result, 'deep'), { recursive: true });
+    mkdirSync(`${d.out}/.w-planted/x`, { recursive: true });
+    recover(root);
+    expect(readResult(root, id, 'pdf.text')).toEqual({ id, ok: false, error: 'failed' });
+    expect(existsSync(`${d.out}/.w-planted`)).toBe(false);
+    const future = `${d.out}/${ID()}.json`;
+    writeFileSync(future, '{}');
+    utimesSync(future, new Date(Date.now() + 86_400_000), new Date(Date.now() + 86_400_000));
+    sweep(root);
+    expect(existsSync(future)).toBe(false);
+    expect(existsSync(d.alive)).toBe(true);
+  });
+
+  it.skipIf(!sandbox)('the worker refuses to start without a sandbox that works', () => {
+    expect(sandboxProblem(join(root, 'no-such-nowrite'), root)).toMatch(/missing/);
+    expect(sandboxProblem(sandbox!, root)).toBeNull();
+    // Something that is not nowrite (Node itself, which lets the write through) is refused.
+    expect(sandboxProblem(process.execPath, root)).toMatch(/does not stop a write/);
   });
 
   it('a job older than the server waits is not run', async () => {

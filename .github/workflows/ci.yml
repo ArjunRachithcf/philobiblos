@@ -28,8 +28,8 @@ jobs:
       CI: "true"
       COREPACK_ENABLE_DOWNLOAD_PROMPT: "0"
     steps:
-      - name: git (checkout needs it for a repository, the diff check below too)
-        run: apt-get update -qq && apt-get install -y -qq --no-install-recommends git ca-certificates >/dev/null
+      - name: git (checkout needs it for a repository, the diff check below too); a C compiler for the worker's nowrite
+        run: apt-get update -qq && apt-get install -y -qq --no-install-recommends git ca-certificates gcc libc6-dev >/dev/null
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false

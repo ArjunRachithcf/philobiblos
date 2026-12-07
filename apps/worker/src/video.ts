@@ -87,7 +87,9 @@ interface Ran { code: number | null; signal: NodeJS.Signals | null; stdout: Buff
 /** One process under the rlimits, with descriptor 3 as its input, nothing in its environment but one malloc arena. */
 function run(bin: string, args: string[], fd: number, limits: Partial<Rlimits>, onData?: (b: Buffer) => void, cap = 256 * 1024): Promise<Ran> {
   return new Promise((resolve) => {
-    const p = spawn(PRLIMIT, [...rlimitArgs(limits), join(BIN, bin), ...args], { env: { MALLOC_ARENA_MAX: '1' }, stdio: ['ignore', 'pipe', 'ignore', fd] });
+    // stderr a pipe, drained and dropped: 'ignore' would open /dev/null for writing, which nowrite refuses.
+    const p = spawn(PRLIMIT, [...rlimitArgs(limits), join(BIN, bin), ...args], { env: { MALLOC_ARENA_MAX: '1' }, stdio: ['ignore', 'pipe', 'pipe', fd] });
+    p.stderr!.resume();
     const out: Buffer[] = [];
     let size = 0, killed = false;
     const kill = () => { killed = true; p.kill('SIGKILL'); };

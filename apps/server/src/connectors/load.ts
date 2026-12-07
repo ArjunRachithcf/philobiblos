@@ -22,7 +22,7 @@ import { relaxedAligned } from '../net/domains';
 import { fold } from './text';
 import { currencyDigits, validCurrency } from '../household/currency';
 import { resolveEnv } from '@philobiblos/contracts/env';
-import { readPublicMailDomains, shippedPublicMailDomainsFile } from '../config';
+import { isPublicMailDomain, readPublicMailDomains, shippedPublicMailDomainsFile } from '../config';
 
 export const CONNECTOR_LIMITS = { fileBytes: 64 * 1024, perFolder: 64 } as const;
 export const CONNECTOR_FILE = 'connector.yaml';
@@ -70,7 +70,7 @@ export function soundness(c: Connector, folder: string, providers: ReadonlySet<s
   if (c.mail) {
     // Never a public mail provider's domain (the shipped list): any account there would be the shop.
     if (!providers) return 'the list of public mail providers (PHILOBIBLOS_PUBLIC_MAIL_DOMAINS_FILE) cannot be read, so its mail domains cannot be checked';
-    for (const d of [...c.mail.domains, ...(c.mail.dkim_domains ?? [])]) if (providers.has(d)) return `${d} is a public mail provider's domain, where anyone has an address: a shop's mail domain must be its own`;
+    for (const d of [...c.mail.domains, ...(c.mail.dkim_domains ?? [])]) if (isPublicMailDomain(providers, d)) return `${d} is a public mail provider's domain, where anyone has an address: a shop's mail domain must be its own`;
     for (const s of [...(c.mail.quote?.senders ?? []), ...(c.mail.shop?.senders ?? []), ...(c.mail.invoice?.senders ?? [])]) if (!c.mail.domains.includes(domainOf(s))) return `the sender ${s} is not at one of its mail domains`;
     // A signer aligned with none of its From domains could never count (verify.ts): Settings must not show it as one.
     for (const d of c.mail.dkim_domains ?? []) if (!c.mail.domains.some((m) => relaxedAligned(d, m))) return `the signing domain ${d} is not aligned with any of its mail domains`;

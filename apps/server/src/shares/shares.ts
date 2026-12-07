@@ -297,7 +297,7 @@ export class ShareProcessor {
       if (!lstatSync(path).isFile()) { rmSync(path, { force: true }); refused++; continue; }
       let r;
       const bytes = readFileSync(path);
-      try { r = await media(this.o.workDir, videoContainer(bytes) ? 'video.frames' : 'image.reencode', bytes); } catch (e) {
+      try { r = await media(this.o.workDir, videoContainer(bytes) ? 'video.frames' : 'image.reencode', bytes, { owner: s.personId }); } catch (e) {
         if (e instanceof MediaUnavailable) return 'unavailable';
         throw e;
       }

@@ -1,10 +1,13 @@
-// One job, in its own process (main.ts starts it with a heap limit and kills it after the time limit): reads its input
-// from descriptor 4, which the worker opened for it (it is given no path), and answers over IPC with its result and the
-// output's bytes. It writes no file: the worker's main process alone writes out/ (gate fixes).
+// One job, in its own process (main.ts starts it with a heap limit and kills it after the time limit, under nowrite):
+// reads its input from descriptor 4, which the worker opened for it (it is given no path), and answers on descriptor 3
+// with its result and the output's bytes (main.ts frameAnswer). It writes no file, and cannot (nowrite's filter): the
+// worker's main process alone writes out/ (gate fixes).
 import { fstatSync, readSync } from 'node:fs';
+import { Socket } from 'node:net';
 import { MEDIA_LIMITS, type MediaKind, type MediaResult } from '@philobiblos/contracts/media';
 import { JobError, pdfText, reencodeImage } from './jobs';
 import { videoFrames } from './video';
+import { frameAnswer } from './answer';
 
 /** The input's descriptor (main.ts runChild's stdio[4]). */
 export const INPUT_FD = 4;
@@ -24,7 +27,10 @@ function readInput(max: number): Buffer {
   return buf.subarray(0, n);
 }
 
-const answer = (a: Answer) => new Promise<void>((ok) => process.send!(a, () => ok()));
+/** The answer's descriptor (main.ts runChild's stdio[3], a pipe). */
+const ANSWER_FD = 3;
+/** Sends the answer, once, and closes the pipe after it. */
+const answer = (a: Answer) => new Promise<void>((ok) => { new Socket({ fd: ANSWER_FD, readable: false, writable: true }).end(frameAnswer(a), () => ok()); });
 
 async function run(): Promise<Answer> {
   if (kind === 'video.frames') {
@@ -38,18 +44,19 @@ async function run(): Promise<Answer> {
   }
   if (kind === 'pdf.text') return { r: { id, ok: true, kind, ...(await pdfText(readInput(MEDIA_LIMITS.maxInput[kind]))) } };
   // Only for the worker's own tests (PHILOBIBLOS_WORKER_TEST=1): a job that never ends, and one that eats its heap.
+  // (Their processes write to inherited descriptors: 'ignore' would open /dev/null for writing, which nowrite refuses.)
   if (process.env.PHILOBIBLOS_WORKER_TEST === '1' && kind === 'test.spin') for (;;) { /* until killed */ }
   // …and one that answers (its pid and its own process's, as the data), then keeps running: both must be killed with it.
   if (process.env.PHILOBIBLOS_WORKER_TEST === '1' && kind === 'test.linger') {
     const { spawn } = await import('node:child_process');
-    const sub = spawn(process.execPath, ['-e', 'setInterval(() => {}, 1000)'], { stdio: 'ignore' });
+    const sub = spawn(process.execPath, ['-e', 'setInterval(() => {}, 1000)'], { stdio: ['ignore', 'inherit', 'inherit'] });
     await answer({ r: { id, ok: false, error: 'failed' }, data: Buffer.from(`${process.pid} ${sub.pid}`) });
     for (;;) await new Promise((r) => setTimeout(r, 1000));
   }
   // …and one whose own child starts a session of its own (setsid), out of reach of the group kill.
   if (process.env.PHILOBIBLOS_WORKER_TEST === '1' && kind === 'test.setsid') {
     const { spawn } = await import('node:child_process');
-    const sub = spawn(process.execPath, ['-e', 'setInterval(() => {}, 1000)'], { stdio: 'ignore', detached: true });
+    const sub = spawn(process.execPath, ['-e', 'setInterval(() => {}, 1000)'], { stdio: ['ignore', 'inherit', 'inherit'], detached: true });
     sub.unref();
     await answer({ r: { id, ok: false, error: 'failed' }, data: Buffer.from(`${process.pid} ${sub.pid}`) });
     for (;;) await new Promise((r) => setTimeout(r, 1000));
@@ -57,8 +64,8 @@ async function run(): Promise<Answer> {
   // …and a double fork: a detached child starts another in a session of its own and exits, so it is nobody's child.
   if (process.env.PHILOBIBLOS_WORKER_TEST === '1' && kind === 'test.doublefork') {
     const { spawnSync } = await import('node:child_process');
-    const inner = "const s = require('node:child_process').spawn(process.execPath, ['-e', 'setInterval(() => {}, 1000)'], { stdio: 'ignore', detached: true }); s.unref(); process.stdout.write(process.pid + ' ' + s.pid);";
-    const out = spawnSync(process.execPath, ['-e', inner], { stdio: ['ignore', 'pipe', 'ignore'] }).stdout;
+    const inner = "const s = require('node:child_process').spawn(process.execPath, ['-e', 'setInterval(() => {}, 1000)'], { stdio: ['ignore', 2, 2], detached: true }); s.unref(); process.stdout.write(process.pid + ' ' + s.pid);";
+    const out = spawnSync(process.execPath, ['-e', inner], { stdio: ['ignore', 'pipe', 'inherit'] }).stdout;
     await answer({ r: { id, ok: false, error: 'failed' }, data: Buffer.from(out) });
     for (;;) await new Promise((r) => setTimeout(r, 1000));
   }
@@ -67,6 +74,6 @@ async function run(): Promise<Answer> {
 }
 
 run().then(
-  (a) => process.send!(a, () => process.exit(0)),
-  (e) => process.send!({ r: { id, ok: false, error: e instanceof JobError ? e.code : 'failed' } satisfies MediaResult }, () => process.exit(0)),
+  (a) => answer(a).then(() => process.exit(0)),
+  (e) => answer({ r: { id, ok: false, error: e instanceof JobError ? e.code : 'failed' } satisfies MediaResult }).then(() => process.exit(0)),
 );

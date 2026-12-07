@@ -329,6 +329,16 @@ export function readPublicMailDomains(file: string): ReadonlySet<string> {
 }
 
 /**
+ * Whether a domain is a public mail provider's: one on the list, or any subdomain of one (`mail.gmail.com`, a hosted
+ * provider's `someone.fastmail.com`), so the list needs only the registered names (gate round 2).
+ */
+export function isPublicMailDomain(list: ReadonlySet<string>, domain: string): boolean {
+  const labels = domain.toLowerCase().replace(/\.$/, '').split('.');
+  for (let i = 0; i < labels.length - 1; i++) if (list.has(labels.slice(i).join('.'))) return true;
+  return false;
+}
+
+/**
  * The mailbox, or null while it is not set up. PHILOBIBLOS_IMAP_AUTH is `password` (the default: an app password) or
  * `xoauth2` (the admin's OAuth client, each part named, and then no password: one way to sign in, never a fallback).
  */

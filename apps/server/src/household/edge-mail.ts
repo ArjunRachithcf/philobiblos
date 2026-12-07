@@ -15,6 +15,7 @@
 //   until homeward#253); removing it only narrows, so an admin may do that at once.
 import { eq, isNull } from 'drizzle-orm';
 import type { Config } from '../config';
+import { isPublicMailDomain } from '../config';
 import type { Db } from '../db/open';
 import * as t from '../db/schema';
 import type { Identity, Role } from '../identity';
@@ -39,7 +40,7 @@ export function storedEdgeMailDomain(db: Db): string | null {
 export function edgeMailDomain(cfg: MailCfg, db: Db): string | null {
   if (!edgeMailOffered(cfg)) return null;
   const d = storedEdgeMailDomain(db);
-  return d !== null && mailDomain(d) === d && !cfg.publicMailDomains.has(d) ? d : null;
+  return d !== null && mailDomain(d) === d && !isPublicMailDomain(cfg.publicMailDomains, d) ? d : null;
 }
 
 export class EdgeMailError extends Error {
@@ -61,7 +62,7 @@ export function setEdgeMailDomain(cfg: MailCfg, db: Db, given: unknown): string 
   }
   const d = mailDomain(given);
   if (!d) throw new EdgeMailError(400, 'domain: a domain such as example.org');
-  if (cfg.publicMailDomains.has(d)) throw new EdgeMailError(400, `domain: anyone can have an address at ${d} (a public mail provider), so it cannot let anyone in`);
+  if (isPublicMailDomain(cfg.publicMailDomains, d)) throw new EdgeMailError(400, `domain: anyone can have an address at ${d} (a public mail provider), so it cannot let anyone in`);
   db.insert(t.householdSettings).values({ id: 1 }).onConflictDoNothing().run();
   db.update(t.householdSettings).set({ edgeMailDomain: d }).where(eq(t.householdSettings.id, 1)).run();
   return d;

@@ -126,23 +126,35 @@ export function dkimTags(value: string): Record<string, string> | null {
 }
 
 /**
- * On the ARC path: whether the bookshop's own signature, the one the trusted sealer saw pass, covers what Philobiblos
- * reads, as a DKIM pass here must (coverageProblem: every header read, as many of each as the mail has, the whole body).
- * The sealer's own message signature covers the mail as it forwarded it; what the shop signed is what counts, or a forward
+ * On the ARC path: whether the bookshop's own signatures, the ones the trusted sealer saw, cover what Philobiblos reads,
+ * as a DKIM pass here must (coverageProblem: every header read, as many of each as the mail has, the whole body). The
+ * sealer's own message signature covers the mail as it forwarded it; what the shop signed is what counts, or a forward
  * could carry headers or body the shop never signed (a Cc to the household added to the shop's mail to someone else, a
- * body grown under l=). Of the mail's DKIM-Signatures by `domain`, one must pass the same checks; null when one does.
+ * body grown under l=).
+ *
+ * Philobiblos cannot tell which of several DKIM-Signatures by `domain` the sealer saw pass (it does not verify them
+ * itself on this path), so **every** one by `domain` (d= compared without case) must pass the checks: a forged extra
+ * signature with a full h= vouches for nothing, and a genuine one that covers too little refuses the mail (gate round 2).
+ * A DKIM-Signature that cannot be read refuses it too (fail closed). When the seal's result names the signature
+ * (`header.b`, RFC 6008: the start of its b=), one of them must be that one. null when all pass.
  */
-export function shopSignatureProblem(hs: { name: string; value: string }[], domain: string): string | null {
-  let why = `no signature of ${domain} in the mail`;
+export function shopSignatureProblem(hs: { name: string; value: string }[], domain: string, headerB?: string): string | null {
+  const want = domain.toLowerCase();
+  const mine: Record<string, string>[] = [];
   for (const h of hs) {
     if (h.name !== 'dkim-signature') continue;
     const tags = dkimTags(h.value);
-    if (!tags || (tags.d ?? '').toLowerCase() !== domain) continue;
-    const problem = coverageProblem({ signingHeaders: { keys: tags.h ?? '' }, canonBodyLengthLimited: 'l' in tags }, hs);
-    if (!problem) return null;
-    why = problem;
+    if (!tags) return 'a DKIM signature in the mail cannot be read';
+    if ((tags.d ?? '').toLowerCase() === want) mine.push(tags);
   }
-  return why;
+  if (!mine.length) return `no signature of ${domain} in the mail`;
+  for (const tags of mine) {
+    const problem = coverageProblem({ signingHeaders: { keys: tags.h ?? '' }, canonBodyLengthLimited: 'l' in tags }, hs);
+    if (problem) return problem;
+  }
+  const b = (headerB ?? '').replace(/[ \t\r\n]+/g, '');
+  if (b && !mine.some((t) => (t.b ?? '').startsWith(b))) return 'the signature the forward saw pass is not in the mail';
+  return null;
 }
 
 export async function verifyBookshopMail(raw: Buffer, o: { shops: ShopMail[]; arcSealers: string[]; recipients: string[]; resolver?: TxtResolver }): Promise<MailAuth> {
@@ -187,20 +199,21 @@ export async function verifyBookshopMail(raw: Buffer, o: { shops: ShopMail[]; ar
     why = problem;
   }
 
-  const arc = res.arc as { status?: { result?: string }; signature?: Parameters<typeof coverageProblem>[0] & { signingDomain?: string }; authenticationResults?: { dkim?: { result?: string; header?: { i?: string; d?: string } }[] } } | undefined;
+  const arc = res.arc as { status?: { result?: string }; signature?: Parameters<typeof coverageProblem>[0] & { signingDomain?: string }; authenticationResults?: { dkim?: { result?: string; header?: { i?: string; d?: string; b?: string } }[] } } | undefined;
   if (arc?.status?.result === 'pass') {
     const sealer = arc.signature?.signingDomain?.toLowerCase() ?? '';
     // Fixed words: the sealer's name is the mail's to choose, and the Inbox shows the reason.
     if (!o.arcSealers.some((s) => inDomain(sealer, s))) return no('the forward was sealed by a provider Philobiblos does not trust', fromDomain);
     // The signing domain the provider saw pass: one of the connector's signers, and aligned with the From (as above).
-    const passed = (arc.authenticationResults?.dkim ?? []).filter((d) => d.result === 'pass')
-      .map((d) => (d.header?.d ?? d.header?.i?.replace(/^.*@/, '') ?? '').toLowerCase())
-      .find((d) => isOneOf(d, signers) && relaxedAligned(d, fromDomain));
-    if (!passed) return no('the forward\'s seal does not show the bookshop\'s DKIM passing', fromDomain);
+    const seen = (arc.authenticationResults?.dkim ?? []).filter((d) => d.result === 'pass')
+      .map((d) => ({ d: (d.header?.d ?? d.header?.i?.replace(/^.*@/, '') ?? '').toLowerCase(), b: d.header?.b }))
+      .find((x) => isOneOf(x.d, signers) && relaxedAligned(x.d, fromDomain));
+    if (!seen) return no('the forward\'s seal does not show the bookshop\'s DKIM passing', fromDomain);
+    const passed = seen.d;
     const problem = coverageProblem(arc.signature, hs);
     if (problem) return no(`the forward's seal: ${problem}`, fromDomain);
     // And the bookshop's own signature, the one the sealer saw pass, must cover what Philobiblos reads (shopSignatureProblem).
-    const shopProblem = shopSignatureProblem(hs, passed);
+    const shopProblem = shopSignatureProblem(hs, passed, seen.b);
     if (shopProblem) return no(`the bookshop's signature the forward vouches for: ${shopProblem}`, fromDomain);
     return { accepted: true, via: 'arc', reason: `arc=pass by ${sealer}, which saw dkim=pass for ${passed}`, fromDomain, messageId: of('message-id')[0]?.slice(0, 300) ?? null, from: fromAddrs[0]!, connector: shop.id };
   }

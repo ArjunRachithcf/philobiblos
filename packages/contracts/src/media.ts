@@ -121,9 +121,10 @@ export function prepareDirs(root: string) {
   mkdirSync(d.in, { recursive: true, mode: 0o750 });
   mkdirSync(d.out, { recursive: true, mode: 0o770 });
   checkDirs(root);
-  // The modes exactly (mkdir's are cut by the umask); setgid on out/, so what the worker writes stays in the group.
+  // The modes exactly (mkdir's are cut by the umask); setgid on out/, so what the worker writes stays in the group, and
+  // sticky (gate round 2): in a folder the server owns, the worker can rename or remove only its own files there.
   chmodSync(d.in, 0o750);
-  chmodSync(d.out, 0o2770);
+  chmodSync(d.out, 0o3770);
   return d;
 }
 

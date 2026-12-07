@@ -14,6 +14,7 @@
 import { and, desc, eq, gt, inArray, lt, lte, notExists, or, sql } from 'drizzle-orm';
 import { ulid } from 'ulid';
 import type { Config } from '../config';
+import { isPublicMailDomain } from '../config';
 import type { Db } from '../db/open';
 import * as t from '../db/schema';
 import { hashToken, looksLikeToken, newToken } from '../auth/tokens';
@@ -128,7 +129,7 @@ export function checkLink(tx: Db, by: { hash: string } | { id: string }, address
   // And an address verified at its domain, when it has the mail rule: never while SMTP is unset, never a public
   // provider's domain (anyone can have an address there).
   const d = rules.mailDomain;
-  const mailOk = d === null || (mail.offered && !mail.publicDomains.has(d) && (mail.assume === true || mail.verifiedDomain === d));
+  const mailOk = d === null || (mail.offered && !isPublicMailDomain(mail.publicDomains, d) && (mail.assume === true || mail.verifiedDomain === d));
   const matches = home && inOwn && mailOk;
   const room = waitingNow(tx) < WAITING.max;
   const open = row !== undefined && row.expiresAt > now.toISOString() && row.uses < row.maxUses;

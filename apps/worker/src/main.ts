@@ -5,16 +5,19 @@
 // the result is in (or the time is up). The child gets its input as a descriptor this process opened and answers over
 // IPC; this process alone writes out/, the job's done marker last, once the child is reaped (the server waits for it
 // before it drops the next job). Anything that goes wrong becomes a fixed error code.
-import { fork } from 'node:child_process';
-import { closeSync, constants, existsSync, fstatSync, lstatSync, openSync, readFileSync, readdirSync, rmSync, utimesSync } from 'node:fs';
+import { spawn, spawnSync } from 'node:child_process';
+import { closeSync, constants, fstatSync, lstatSync, openSync, readFileSync, readdirSync, rmSync } from 'node:fs';
 import { fileURLToPath } from 'node:url';
-import { JOB_ID, MEDIA_KINDS, MEDIA_LIMITS, clampLimits, dirs, paths, serverWaitMs, writeAtomic, type MediaKind, type MediaResult } from '@philobiblos/contracts/media';
+import { JOB_ID, MEDIA_KINDS, clampLimits, dirs, paths, serverWaitMs, writeAtomic, type MediaKind, type MediaResult } from '@philobiblos/contracts/media';
 import { resolveEnv } from '@philobiblos/contracts/env';
+import { MAX_FRAME, readAnswer, type ChildAnswer } from './answer';
+
+export type { ChildAnswer } from './answer';
 
 export interface WorkerOptions {
   root: string;
-  /** The child's script and Node flags (tests run the TypeScript through tsx). */
-  child?: { path: string; execArgv?: string[] };
+  /** The child's script, Node flags and extra environment (tests run the TypeScript through tsx, its cache off). */
+  child?: { path: string; execArgv?: string[]; env?: Record<string, string> };
   timeoutMs?: number;
   heapMb?: number;
   kinds?: readonly string[];
@@ -26,6 +29,8 @@ export interface WorkerOptions {
    */
   clean?: (data?: Buffer) => boolean;
   exit?: () => never;
+  /** nowrite (apps/worker/sandbox): the child runs under it, never able to write a file. main() requires it. */
+  sandbox?: string;
 }
 
 const here = (f: string) => fileURLToPath(new URL(f, import.meta.url));
@@ -36,11 +41,6 @@ function killGroup(pid: number | undefined) {
   try { process.kill(-pid, 'SIGKILL'); } catch { /* gone already */ }
 }
 
-/** What a job's child answers over IPC: its result, and the output bytes (a JPEG, or a video's frames back to back). */
-export interface ChildAnswer { r: MediaResult; data?: Buffer }
-
-/** The most output bytes a job may give back (an image's JPEG, or every frame of a video). */
-const MAX_DATA = Math.max(MEDIA_LIMITS.maxOutput, MEDIA_LIMITS.framesMax * MEDIA_LIMITS.frameMaxBytes);
 
 /** The input, opened by the worker for the child: never through a link, never blocking, a regular file. */
 function openInput(path: string): number | null {
@@ -54,7 +54,10 @@ function openInput(path: string): number | null {
 /**
  * Runs one job in a child process and returns its answer; never throws. The child never outlives this: the answer
  * comes once the child's whole group is killed and the child reaped. The child gets the input as its descriptor 4 (the
- * worker opened it) and no path, and answers over IPC; it writes nothing (gate fixes: only this process writes out/).
+ * worker opened it) and no path, and answers on its descriptor 3, a pipe: the result as JSON and the output's bytes,
+ * each after its length (`frameAnswer`), read here within a cap, so a child that sends more is cut off before it costs
+ * this process memory (gate round 2). With `o.sandbox` (main() always passes it), the child runs under nowrite: no
+ * file can be written, renamed, removed or created by it or anything it starts (apps/worker/sandbox/nowrite.c).
  */
 export function runChild(o: WorkerOptions, kind: string, input: string, id: string): Promise<ChildAnswer> {
   const { timeoutMs, heapMb } = clampLimits(o, kind);
@@ -62,15 +65,18 @@ export function runChild(o: WorkerOptions, kind: string, input: string, id: stri
   if (fd === null) return Promise.resolve({ r: { id, ok: false, error: 'unreadable' } });
   return new Promise((resolve) => {
     let done = false;
-    let child: ReturnType<typeof fork>;
+    let child: ReturnType<typeof spawn>;
     try {
-      child = fork(o.child?.path ?? here('./child.js'), [kind, id], {
-        execArgv: [...(o.child?.execArgv ?? []), `--max-old-space-size=${heapMb}`],
+      // Node itself, or nowrite, which installs its filter and then executes Node (PHILOBIBLOS_SANDBOX_NODE).
+      child = spawn(o.sandbox ?? process.execPath, [...(o.child?.execArgv ?? []), `--max-old-space-size=${heapMb}`, o.child?.path ?? here('./child.js'), kind, id], {
         // The child gets no environment of the worker's beyond what it needs, no stdin, and the input as descriptor 4.
-        env: { NODE_ENV: 'production', ...(process.env.PHILOBIBLOS_WORKER_TEST === '1' ? { PHILOBIBLOS_WORKER_TEST: '1' } : {}) },
-        stdio: ['ignore', 'ignore', 'pipe', 'ipc', fd],
-        // Buffers cross as bytes (a JPEG, frames), not as JSON arrays of numbers.
-        serialization: 'advanced',
+        env: {
+          NODE_ENV: 'production',
+          ...(o.sandbox ? { PHILOBIBLOS_SANDBOX_NODE: process.execPath } : {}),
+          ...(process.env.PHILOBIBLOS_WORKER_TEST === '1' ? { PHILOBIBLOS_WORKER_TEST: '1' } : {}),
+          ...o.child?.env,
+        },
+        stdio: ['ignore', 'ignore', 'pipe', 'pipe', fd],
         detached: true,
       });
     } catch {
@@ -96,21 +102,21 @@ export function runChild(o: WorkerOptions, kind: string, input: string, id: stri
     let stderr = '';
     child.stderr?.on('data', (d: Buffer) => { stderr = (stderr + d.toString()).slice(-2000); });
     const timer = setTimeout(() => finish({ r: { id, ok: false, error: 'timeout' } }), timeoutMs);
-    child.on('message', (m) => finish(answerOf(m, id)));
+    const chunks: Buffer[] = [];
+    let got = 0;
+    const answers = child.stdio[3] as NodeJS.ReadableStream | null;
+    answers?.on('data', (d: Buffer) => {
+      if (done) return;
+      got += d.length;
+      if (got > MAX_FRAME) { finish({ r: { id, ok: false, error: 'failed' } }); return; }
+      chunks.push(d);
+      const a = readAnswer(Buffer.concat(chunks), id);
+      if (a) finish(a);
+    });
+    answers?.on('error', () => finish({ r: { id, ok: false, error: 'failed' } }));
     child.on('error', () => finish({ r: { id, ok: false, error: 'failed' } }));
     child.on('exit', () => finish({ r: { id, ok: false, error: /heap out of memory|allocation failed/i.test(stderr) ? 'out_of_memory' : 'failed' } }));
   });
-}
-
-/** The child's message as an answer: a result for this job, and bytes within the cap; anything else failed. */
-function answerOf(m: unknown, id: string): ChildAnswer {
-  const failed: ChildAnswer = { r: { id, ok: false, error: 'failed' } };
-  if (!m || typeof m !== 'object') return failed;
-  const { r, data } = m as { r?: unknown; data?: unknown };
-  if (!r || typeof r !== 'object' || (r as { id?: unknown }).id !== id) return failed;
-  if (data === undefined) return { r: r as MediaResult };
-  if (!(data instanceof Uint8Array) || data.length > MAX_DATA) return failed;
-  return { r: r as MediaResult, data: Buffer.from(data.buffer, data.byteOffset, data.length) };
 }
 
 /** The bytes a result says it has: an image's, or its frames' together. */
@@ -149,35 +155,74 @@ export async function runPending(o: WorkerOptions): Promise<number> {
     // Only this process writes out/: the output (exactly the bytes the result names), the result, then the done marker.
     const want = bytesOf(r);
     if (r.ok && want > 0) {
-      if (a.data?.length === want) writeAtomic(p.output, a.data);
+      if (a.data?.length === want) put(p.output, a.data);
       else r = { id, ok: false, error: 'failed' };
     }
-    if (!r.ok) rmSync(p.output, { force: true });
-    writeAtomic(p.result, JSON.stringify(r));
-    writeAtomic(p.done, '');
+    if (!r.ok) remove(p.output);
+    put(p.result, JSON.stringify(r));
+    put(p.done, '');
     if (!clean) (o.exit ?? (() => process.exit(1)))();
   }
   return ran;
 }
 
-/** Marks the worker alive for the server (workerAlive). */
+/**
+ * Marks the worker alive for the server (workerAlive): a fresh regular file written atomically each time, so whatever
+ * was planted under the name (a directory, a link, a FIFO) is replaced, never followed or kept (gate round 2).
+ */
 export function heartbeat(root: string): void {
   const f = dirs(root).alive;
-  if (!existsSync(f)) writeAtomic(f, '');
-  const t = new Date();
-  utimesSync(f, t, t);
+  try { writeAtomic(f, ''); } catch {
+    // Something that a rename cannot replace (a directory): removed, then written.
+    rmSync(f, { force: true, recursive: true });
+    writeAtomic(f, '');
+  }
 }
 
-/** After a restart: a claim without a result was a job that never finished; it fails rather than runs twice. */
+/** Removes a name in out/ whatever it is (a file, a link, a directory); never throws. */
+function remove(p: string): void {
+  try { rmSync(p, { force: true, recursive: true }); } catch { /* not ours, or raced */ }
+}
+
+/**
+ * After a restart: a claim without a done marker was a job that never finished; it fails rather than runs twice. Each
+ * entry on its own: one that is not what its name says (a directory as a result) is removed, never a reason to stop.
+ */
 export function recover(root: string): void {
   const d = dirs(root);
   for (const f of readdirSync(d.out)) {
-    const id = f.slice(0, -'.claim'.length);
-    if (f.endsWith('.claim') && JOB_ID.test(id) && !existsSync(paths(root, id).done)) {
-      if (!existsSync(paths(root, id).result)) writeAtomic(paths(root, id).result, JSON.stringify({ id, ok: false, error: 'failed' }));
-      writeAtomic(paths(root, id).done, '');
-    }
-    if (f.startsWith('.w-')) rmSync(`${d.out}/${f}`, { force: true });
+    try {
+      if (f.startsWith('.w-')) { remove(`${d.out}/${f}`); continue; }
+      const id = f.slice(0, -'.claim'.length);
+      if (!f.endsWith('.claim') || !JOB_ID.test(id)) continue;
+      const p = paths(root, id);
+      if (isFile(p.done)) continue;
+      remove(p.done);
+      remove(p.output);
+      remove(p.result);
+      put(p.result, JSON.stringify({ id, ok: false, error: 'failed' }));
+      put(p.done, '');
+    } catch (e) { console.error(`media worker: could not recover ${f}: ${(e as Error).message}`); }
+  }
+}
+
+/** writeAtomic, replacing whatever is under the name, a directory included. */
+function put(p: string, data: string | Uint8Array): void {
+  try { writeAtomic(p, data); } catch { remove(p); writeAtomic(p, data); }
+}
+
+const isFile = (p: string) => { try { return lstatSync(p).isFile(); } catch { return false; } };
+
+/** Entries of out/ nobody collected: older than 10 minutes, or dated in the future (a planted mtime never ages). */
+export function sweep(root: string, now = Date.now()): void {
+  const d = dirs(root);
+  for (const f of readdirSync(d.out)) {
+    if (f === 'alive') continue;
+    const p = `${d.out}/${f}`;
+    try {
+      const age = now - lstatSync(p).mtimeMs;
+      if (age > 600_000 || age < -60_000) remove(p);
+    } catch { /* raced */ }
   }
 }
 
@@ -221,21 +266,28 @@ export function onlyMe(): boolean {
   return others.length === 0;
 }
 
+/** Whether nowrite runs and refuses a write: started once at the worker's start, on a name in out/ (fail closed). */
+export function sandboxProblem(sandbox: string, root: string): string | null {
+  if (!isFile(sandbox)) return `the media worker's sandbox ${sandbox} is missing`;
+  const probe = `${dirs(root).out}/.sandbox-probe-${process.pid}`;
+  const r = spawnSync(sandbox, ['-e', `try { require('node:fs').writeFileSync(${JSON.stringify(probe)}, 'x'); process.exit(3); } catch (e) { process.exit(e.code === 'EPERM' ? 0 : 4); }`], {
+    env: { PHILOBIBLOS_SANDBOX_NODE: process.execPath }, stdio: 'ignore', timeout: 10_000,
+  });
+  remove(probe);
+  return r.status === 0 ? null : `the media worker's sandbox ${sandbox} does not stop a write (exit ${r.status ?? r.signal})`;
+}
+
 async function loop(root: string) {
   try { assertOwnUser(root); } catch (e) { console.error((e as Error).message); process.exit(1); }
+  const sandbox = here('../bin/nowrite');
+  const problem = sandboxProblem(sandbox, root);
+  if (problem) { console.error(problem); process.exit(1); }
   recover(root);
-  const d = dirs(root);
   for (let n = 0; ; n++) {
     heartbeat(root);
-    // What nobody collected (the server gave up waiting, or stopped): gone after 10 minutes.
-    if (n % 240 === 0) {
-      for (const f of readdirSync(d.out)) {
-        if (f === 'alive') continue;
-        const p = `${d.out}/${f}`;
-        try { if (Date.now() - lstatSync(p).mtimeMs > 600_000) rmSync(p, { force: true, recursive: true }); } catch { /* raced */ }
-      }
-    }
-    if (!(await runPending({ root, clean: onlyMe }))) await new Promise((r) => setTimeout(r, 250));
+    // What nobody collected (the server gave up waiting, or stopped).
+    if (n % 240 === 0) sweep(root);
+    if (!(await runPending({ root, clean: onlyMe, sandbox }))) await new Promise((r) => setTimeout(r, 250));
   }
 }
 
