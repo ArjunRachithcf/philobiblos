@@ -8,7 +8,7 @@
 # A .env with SHELF_* names still works until 0.2.0; rename them to PHILOBIBLOS_* (PHILOBIBLOS_* wins when both are set).
 services:
   philobiblos:
-    image: ${PHILOBIBLOS_IMAGE:-${SHELF_IMAGE:-philobiblos:0.1.0}}
+    image: ${PHILOBIBLOS_IMAGE:-${SHELF_IMAGE:-ghcr.io/arjunrachithcf/philobiblos:0.1.0@sha256:ba18db3b5f48670316884f2abc9c8964c0005ed8ff3f5d964ee7547f5266c426}}
     build: .
     user: "${PHILOBIBLOS_UID:-${SHELF_UID:-1000}}:${PHILOBIBLOS_GID:-${SHELF_GID:-1000}}"
     environment:
@@ -92,7 +92,7 @@ services:
   # Each job's child runs under nowrite (apps/worker/sandbox: a seccomp filter needing no capability, which
   # no-new-privileges allows): it can change no file; the worker refuses to start without it.
   philobiblos-worker:
-    image: ${PHILOBIBLOS_IMAGE:-${SHELF_IMAGE:-philobiblos:0.1.0}}
+    image: ${PHILOBIBLOS_IMAGE:-${SHELF_IMAGE:-ghcr.io/arjunrachithcf/philobiblos:0.1.0@sha256:ba18db3b5f48670316884f2abc9c8964c0005ed8ff3f5d964ee7547f5266c426}}
     user: "${PHILOBIBLOS_WORKER_UID:-${SHELF_WORKER_UID:-61000}}:${PHILOBIBLOS_GID:-${SHELF_GID:-1000}}"
     # --disable-sigusr1: a job's child must not open the worker's inspector with a signal (the worker refuses to start without it).
     command: [ "node", "--disable-sigusr1", "/app/worker/dist/main.js" ]

@@ -5,7 +5,7 @@ tagline: Decide what to read next, and order it within your family's budget
 category: Books
 icon: icon.svg
 version: 0.1.0
-image: ghcr.io/<owner>/philobiblos:0.1.0@sha256:<digest>   # placeholders until the first release; scripts/check-release.sh refuses them
+image: ghcr.io/arjunrachithcf/philobiblos:0.1.0@sha256:ba18db3b5f48670316884f2abc9c8964c0005ed8ff3f5d964ee7547f5266c426
 ports: [{ container: 8080, protocol: http, public: false }]
 volumes: [{ name: data, mount: /data, backup: true, description: SQLite database, covers, share media }]
 env:
