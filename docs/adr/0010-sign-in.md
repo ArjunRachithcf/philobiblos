@@ -23,7 +23,10 @@ Status: **Accepted** · 2026-11-15
 >   round trip): `philobiblos recover <handle>` on the server mends any adult who lost every passkey, not only an admin.
 > - A setup invite works only while no admin can sign in, checked in the enrolment's own transaction.
 > - Adding, changing or removing a person needs a fresh sign-in, and tells the other admins and the person.
-> - The session cookie is `__Host-philobiblos_session`; the older names are read once and cleared.
+> - The session cookie is `__Host-philobiblos_session`; the older names are read once and cleared, and only for a
+>   session made before the cutover (round 2).
+> - Sign-in steps keep no state (round 2): the step id carries its challenge under an HMAC bound to the client.
+> - `philobiblos recover` refuses while the person still has a passkey (`--force` when it is lost), and is logged.
 
 **Decision**: Standalone Shelf signs people in with **passkeys only**; under HomersLab it trusts HomersLab's forwarded
 identity from the configured proxy only. There are no passwords anywhere.

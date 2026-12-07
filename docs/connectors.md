@@ -114,8 +114,8 @@ A connector pull request, step by step:
 For a shop only your household uses, put the folder in your own `PHILOBIBLOS_CONNECTORS_DIR` instead (in Docker: a
 folder of its own, never the repository's `connectors/`, which a rebuild bakes into the image as connectors that ship;
 mount it read-only, e.g. `./household-connectors:/connectors:ro,Z`, and set `PHILOBIBLOS_CONNECTORS_DIR=/connectors`).
-Its id may not be one that ships. Its mail domains can never be a public mail provider's (`mail-providers/public-domains.txt`:
-anyone has an address there), and it may name the only addresses its orders and invoices come from (`mail.shop.senders`,
+Its id may not be one that ships. Its mail domains can never be a public mail provider's, or a subdomain of one
+(`mail-providers/public-domains.txt`, regional names and relay services included: anyone has an address there), and it may name the only addresses its orders and invoices come from (`mail.shop.senders`,
 `mail.invoice.senders`, each at one of its mail domains): then mail from the shop's other addresses is neither.
 
 ### What a connector holds

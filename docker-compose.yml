@@ -89,6 +89,8 @@ services:
   # 256 MB heap does not: ArrayBuffers, libvips); it sees only work/in and work/out.
   # Its own user (PHILOBIBLOS_WORKER_UID: never PHILOBIBLOS_UID, never 0) in Philobiblos's group: it reads work/in (read-only) and writes only
   # work/out, which it cannot replace (its parent is the image's read-only /work). The server makes both at start.
+  # Each job's child runs under nowrite (apps/worker/sandbox: a seccomp filter needing no capability, which
+  # no-new-privileges allows): it can change no file; the worker refuses to start without it.
   philobiblos-worker:
     image: ${PHILOBIBLOS_IMAGE:-${SHELF_IMAGE:-philobiblos:0.1.0}}
     user: "${PHILOBIBLOS_WORKER_UID:-${SHELF_WORKER_UID:-61000}}:${PHILOBIBLOS_GID:-${SHELF_GID:-1000}}"
