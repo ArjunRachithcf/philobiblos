@@ -5,6 +5,7 @@ import { sealMessage } from 'mailauth';
 import { dkimSign } from 'mailauth/lib/dkim/sign';
 import { describe, expect, it } from 'vitest';
 import { readConnector } from '../src/connectors/load';
+import { shippedPublicMailDomainsFile } from '../src/config';
 import { classify, mailRules } from '../src/mail/parse';
 import { verifyBookshopMail } from '../src/mail/verify';
 import { HOUSEHOLD, QUILLMERE, SEALERS, SHOPS, evil, forwarder, message, resolver, sealed, signed } from './mailkit';
@@ -63,6 +64,12 @@ describe('gate (hostile M2): a connector\'s mail domain is never a public provid
   it('a household connector on gmail.com (or signed by it) is refused at load', () => {
     const gmail = EXAMPLE.replaceAll('quillmere.example', 'gmail.com');
     expect(readConnector(Buffer.from(gmail), 'quillmere')).toMatchObject({ problem: expect.stringMatching(/public mail provider/) });
+  });
+  it('the shipped list is found where it ships (also from the bundled dist/, which is one folder shallower than src/connectors/)', () => {
+    // The first version resolved it from src/connectors/; bundled, that pointed outside the repository and every
+    // connector with mail became unusable (caught by the end-to-end run).
+    expect(shippedPublicMailDomainsFile()).toBe(fileURLToPath(new URL('../../../mail-providers/public-domains.txt', import.meta.url)));
+    expect(readFileSync(shippedPublicMailDomainsFile(), 'utf8')).toMatch(/^gmail\.com$/m);
   });
   it('with invoice and order senders named, the same subject from another address of the shop is no invoice or order', () => {
     const c = { ...QUILLMERE, mail: { ...QUILLMERE.mail!, invoice: { ...QUILLMERE.mail!.invoice!, senders: ['invoices@quillmere.example'] }, shop: { ...QUILLMERE.mail!.shop!, senders: ['shop@quillmere.example'] } } };

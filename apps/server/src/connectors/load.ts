@@ -21,9 +21,8 @@ import { checkConnectorShape, priceAsks, priceUrlShape, type Connector } from '@
 import { relaxedAligned } from '../net/domains';
 import { fold } from './text';
 import { currencyDigits, validCurrency } from '../household/currency';
-import { fileURLToPath } from 'node:url';
 import { resolveEnv } from '@philobiblos/contracts/env';
-import { readPublicMailDomains } from '../config';
+import { readPublicMailDomains, shippedPublicMailDomainsFile } from '../config';
 
 export const CONNECTOR_LIMITS = { fileBytes: 64 * 1024, perFolder: 64 } as const;
 export const CONNECTOR_FILE = 'connector.yaml';
@@ -55,7 +54,7 @@ const domainOf = (address: string) => address.slice(address.lastIndexOf('@') + 1
 let shippedProviders: ReadonlySet<string> | null | undefined;
 export function publicProviders(): ReadonlySet<string> | null {
   if (shippedProviders === undefined) {
-    try { shippedProviders = readPublicMailDomains(resolveEnv().PHILOBIBLOS_PUBLIC_MAIL_DOMAINS_FILE || fileURLToPath(new URL('../../../../mail-providers/public-domains.txt', import.meta.url))); } catch { shippedProviders = null; }
+    try { shippedProviders = readPublicMailDomains(resolveEnv().PHILOBIBLOS_PUBLIC_MAIL_DOMAINS_FILE || shippedPublicMailDomainsFile()); } catch { shippedProviders = null; }
   }
   return shippedProviders;
 }

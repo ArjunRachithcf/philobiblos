@@ -48,9 +48,9 @@ test -s "$work/data/shelf.sqlite"
 grep -q "^http://localhost:$port/setup#" "$work/data/setup-link.txt"
 # the recovery CLI is in the image (ADR 0010); with no admin yet it refuses, and prints no link
 out="$(PHILOBIBLOS_IMAGE="$tag" docker compose -p "$project" --project-directory "$work" -f "$PWD/docker-compose.yml" exec -T philobiblos philobiblos recover alex 2>&1 || true)"
-grep -q "no admin with the handle alex" <<<"$out" || { echo "philobiblos recover: $out" >&2; exit 1; }
+grep -q "no admin or adult with the handle alex" <<<"$out" || { echo "philobiblos recover: $out" >&2; exit 1; }
 out="$(PHILOBIBLOS_IMAGE="$tag" docker compose -p "$project" --project-directory "$work" -f "$PWD/docker-compose.yml" exec -T philobiblos shelf recover alex 2>&1 || true)"
-grep -q "shelf is now philobiblos" <<<"$out" && grep -q "no admin with the handle alex" <<<"$out" || { echo "shelf recover (until 0.2.0): $out" >&2; exit 1; }
+grep -q "shelf is now philobiblos" <<<"$out" && grep -q "no admin or adult with the handle alex" <<<"$out" || { echo "shelf recover (until 0.2.0): $out" >&2; exit 1; }
 # the media worker (ADR 0009): no network at all, nothing reachable from it, and it re-encodes a job the server hands it
 dc() { PHILOBIBLOS_IMAGE="$tag" docker compose -p "$project" --project-directory "$work" -f "$PWD/docker-compose.yml" "$@"; }
 [ "$(docker inspect -f '{{.HostConfig.NetworkMode}}' "$(dc ps -q philobiblos-worker)")" = none ] || { echo "the worker has a network" >&2; exit 1; }

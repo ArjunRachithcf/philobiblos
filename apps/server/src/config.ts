@@ -211,7 +211,7 @@ export function loadConfig(given: NodeJS.ProcessEnv = process.env): Config {
     pushHosts: parsePushHosts(env.PHILOBIBLOS_PUSH_HOSTS),
     arcSealers: (env.PHILOBIBLOS_MAIL_ARC_SEALERS ?? '').split(',').map((d) => d.trim().toLowerCase()).filter(Boolean),
     smtp,
-    publicMailDomains: smtp || edgeEmail ? readPublicMailDomains(env.PHILOBIBLOS_PUBLIC_MAIL_DOMAINS_FILE || fileURLToPath(new URL('../../../mail-providers/public-domains.txt', import.meta.url))) : new Set(),
+    publicMailDomains: smtp || edgeEmail ? readPublicMailDomains(env.PHILOBIBLOS_PUBLIC_MAIL_DOMAINS_FILE || shippedPublicMailDomainsFile()) : new Set(),
     connectorDirs: {
       builtin: env.PHILOBIBLOS_BUILTIN_CONNECTORS_DIR === 'none' ? null : resolve(env.PHILOBIBLOS_BUILTIN_CONNECTORS_DIR || fileURLToPath(new URL('../../../connectors', import.meta.url))),
       local: env.PHILOBIBLOS_CONNECTORS_DIR ? resolve(env.PHILOBIBLOS_CONNECTORS_DIR) : null,
@@ -305,6 +305,15 @@ function parseSmtp(env: NodeJS.ProcessEnv): SmtpSettings | null {
     from,
     caFile: env.PHILOBIBLOS_SMTP_CA_FILE?.trim() || null,
   };
+}
+
+
+/**
+ * The list of public mail providers that ships with Philobiblos. Resolved from this file, which sits at the same depth
+ * in src/ and in the bundled dist/ (a module in a subfolder would resolve it outside the repository once bundled).
+ */
+export function shippedPublicMailDomainsFile(): string {
+  return fileURLToPath(new URL('../../../mail-providers/public-domains.txt', import.meta.url));
 }
 
 /**
