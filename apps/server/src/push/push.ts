@@ -68,19 +68,56 @@ export function joinNotifier(db: Db, cfg: Pick<Config, 'sealingKey' | 'mode'>, e
 }
 
 /** `people` pushes (a role changed, someone removed; gate fixes): at most 10 an hour for the household. */
-export const PEOPLE_PUSH = { max: 10, windowMs: 3_600_000 } as const;
+export const PEOPLE_PUSH = { max: 10, windowMs: 3_600_000, coalesceMs: 600_000 } as const;
 
 /**
  * Standalone: an admin changed someone's role or removed them. The household's other admins are told (the kind alone),
  * and the person too while they are an adult or an admin (a kid has no devices; a removed person none), so a rogue or
  * stolen admin session that makes someone an admin, or a kid and back, is seen by someone else at once.
  */
-export function peopleNotifier(db: Db, cfg: Pick<Config, 'sealingKey'>, egress: Egress): (o: { personId: string; by: string }) => void {
+export interface PeopleNotice {
+  personId: string;
+  by: string;
+  /** The person's devices, taken before the change when it ends them (made a kid, removed): told this once. */
+  devices?: (typeof t.pushSubscription.$inferSelect)[];
+}
+
+/**
+ * Tells the other admins and the person (never the admin who made it) that someone in the household changed: added,
+ * approved, renamed, given another role, removed. At most PEOPLE_PUSH.max an hour; past that nothing is dropped: the
+ * people to tell are gathered and told once, PEOPLE_PUSH.coalesceMs later (gate round 2: a burst of harmless changes
+ * could hide the one that mattered).
+ */
+export function peopleNotifier(db: Db, cfg: Pick<Config, 'sealingKey'> & Partial<Pick<Config, 'mode'>>, egress: Egress, o: { setTimer?: (f: () => void, ms: number) => unknown } = {}): (n: PeopleNotice) => void {
   const limit = new Limiter(PEOPLE_PUSH.max, PEOPLE_PUSH.windowMs);
-  return ({ personId, by }) => {
-    const told = household(db).filter((p) => p.id !== by && (p.role === 'admin' || p.id === personId)).map((p) => p.id);
-    if (told.length && limit.hit('people')) void notify(db, cfg, egress, 'people', { people: told }).catch(() => undefined);
+  const later = new Set<string>();
+  const laterDevices = new Map<string, (typeof t.pushSubscription.$inferSelect)>();
+  let timer = false;
+  const setTimer = o.setTimer ?? ((f: () => void, ms: number) => setTimeout(f, ms).unref());
+  const send = (people: string[], devices: (typeof t.pushSubscription.$inferSelect)[]) => {
+    if (people.length || devices.length) void notify(db, cfg, egress, 'people', { people, devices }).catch(() => undefined);
   };
+  return ({ personId, by, devices = [] }) => {
+    const told = household(db).filter((p) => p.id !== by && (p.role === 'admin' || p.id === personId)).map((p) => p.id);
+    if (limit.hit('people')) { send(told, devices); return; }
+    for (const id of told) later.add(id);
+    for (const d of devices) laterDevices.set(d.id, d);
+    if (timer) return;
+    timer = true;
+    setTimer(() => {
+      timer = false;
+      const people = [...later].filter((id) => household(db).some((p) => p.id === id));
+      const ds = [...laterDevices.values()];
+      later.clear();
+      laterDevices.clear();
+      send(people, ds);
+    }, PEOPLE_PUSH.coalesceMs);
+  };
+}
+
+/** A person's devices, to tell them once of a change that will end them (push/push.ts PeopleNotice). */
+export function devicesOf(db: Db, personId: string): (typeof t.pushSubscription.$inferSelect)[] {
+  return db.select().from(t.pushSubscription).where(eq(t.pushSubscription.personId, personId)).all();
 }
 
 export class PushError extends Error {
@@ -176,7 +213,7 @@ export function unsubscribe(db: Db, personId: string, id: string): void {
  * Sends `kind` to the subscriptions of `people` (default: every adult), each encrypted for its browser, through the push
  * client. Kids' subscriptions (a person who became one) are deleted, never sent to.
  */
-export async function notify(db: Db, cfg: Pick<Config, 'sealingKey'> & Partial<Pick<Config, 'mode'>>, egress: Egress, kind: PushKind, o: { people?: string[]; now?: () => Date } = {}): Promise<Outcome> {
+export async function notify(db: Db, cfg: Pick<Config, 'sealingKey'> & Partial<Pick<Config, 'mode'>>, egress: Egress, kind: PushKind, o: { people?: string[]; now?: () => Date; devices?: (typeof t.pushSubscription.$inferSelect)[] } = {}): Promise<Outcome> {
   const now = o.now ?? (() => new Date());
   const everyone = household(db);
   const kids = everyone.filter((p) => p.role === 'kid').map((p) => p.id);
@@ -187,6 +224,8 @@ export async function notify(db: Db, cfg: Pick<Config, 'sealingKey'> & Partial<P
   const recent = (p: (typeof everyone)[number]) => cfg.mode !== 'homerslab' || kind === 'test' || (p.seenAt !== null && p.seenAt >= since);
   const adults = everyone.filter((p) => p.role !== 'kid' && recent(p) && (!o.people || o.people.includes(p.id))).map((p) => p.id);
   const subs = adults.length ? db.select().from(t.pushSubscription).where(inArray(t.pushSubscription.personId, adults)).all() : [];
+  // Devices taken before a change that ended them (a person made a kid or removed: told of it this once).
+  for (const d of o.devices ?? []) if (!subs.some((s) => s.endpoint === d.endpoint)) subs.push(d);
   if (!subs.length) return { status: 'done', detail: 'no devices to notify' };
   let keys: VapidKeys;
   try { keys = vapidKeys(db, cfg); } catch (e) { if (e instanceof PushError) return { status: 'blocked', detail: e.message }; throw e; }

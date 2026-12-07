@@ -369,11 +369,13 @@ describe('gate: who is told what', () => {
     await new Promise((res) => setTimeout(res, 50));
     expect(f.sent.map((x) => x.url).sort()).toEqual([ENDPOINT('jo'), ENDPOINT('sam')]);
     expect(JSON.parse(jo.open(f.sent.find((x) => x.url === ENDPOINT('jo'))!.body))).toEqual({ kind: 'people' });
-    // A name change alone tells no one.
+    // A name change is told too (gate round 2), and logged for the admins.
     f.sent.length = 0;
     await built.app.inject({ method: 'PATCH', url: '/api/people/p_sam', headers: { cookie: sessionCookie(db, 'p_alex'), origin: ORIGIN }, payload: { name: 'Samantha' } });
     await new Promise((res) => setTimeout(res, 50));
-    expect(f.sent).toEqual([]);
+    expect(f.sent.map((x) => x.url).sort()).toEqual([ENDPOINT('jo'), ENDPOINT('sam')]);
+    const log = (await built.app.inject({ method: 'GET', url: '/api/people/changes', headers: { cookie: sessionCookie(db, 'p_jo'), origin: ORIGIN } })).json().changes;
+    expect(log.map((c: { change: string }) => c.change)).toEqual(['name Sam → Samantha', 'role adult → admin']);
     await built.app.close();
   });
 });

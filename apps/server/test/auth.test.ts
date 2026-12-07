@@ -372,7 +372,9 @@ describe('recovery and the link file', () => {
     // Never for a kid, or a handle nobody has; an adult who lost their passkeys gets one too (an admin's invite never again).
     expect(() => createRecoveryLink(hh, cfg, 'kid1')).toThrow(/no admin or adult/);
     expect(() => createRecoveryLink(hh, cfg, 'nobody')).toThrow(/no admin or adult/);
-    const file = createRecoveryLink(hh, cfg, 'alex');
+    // Alex still has a passkey: refused unless it is lost (--force), as the command says (gate round 2).
+    expect(() => createRecoveryLink(hh, cfg, 'alex')).toThrow(/still has a passkey/);
+    const { file } = createRecoveryLink(hh, cfg, 'alex', { force: true });
     expect(statSync(file).mode & 0o777).toBe(0o600);
     expect(readFileSync(file, 'utf8')).toMatch(new RegExp(`^${ORIGIN}/enrol#[A-Za-z0-9_-]{43}\\n$`));
     expect(ensureSetupLink(hh, cfg)).toBeNull();

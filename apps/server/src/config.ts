@@ -329,8 +329,8 @@ export function readPublicMailDomains(file: string): ReadonlySet<string> {
 }
 
 /**
- * Whether a domain is a public mail provider's: one on the list, or any subdomain of one (`mail.gmail.com`, a hosted
- * provider's `someone.fastmail.com`), so the list needs only the registered names (gate round 2).
+ * Whether a domain is a public mail provider's: one on the list, or any subdomain of one (a provider's `mail.` name, a
+ * hosted provider's per-person subdomain), so the list needs only the registered names (gate round 2).
  */
 export function isPublicMailDomain(list: ReadonlySet<string>, domain: string): boolean {
   const labels = domain.toLowerCase().replace(/\.$/, '').split('.');

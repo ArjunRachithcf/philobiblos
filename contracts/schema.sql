@@ -46,7 +46,8 @@ CREATE TABLE session (                     -- a signed-in browser; the cookie ho
   created_at   TEXT NOT NULL,
   last_seen_at TEXT NOT NULL,
   expires_at   TEXT NOT NULL,              -- absolute end; idle sessions end earlier (see ADR 0010)
-  passkey_id   TEXT REFERENCES passkey(id) ON DELETE CASCADE -- the passkey that signed in: removing it ends the session
+  passkey_id   TEXT REFERENCES passkey(id) ON DELETE CASCADE, -- the passkey that signed in: removing it ends the session
+  legacy_cookie INTEGER NOT NULL DEFAULT 0 -- 1: made before __Host-philobiblos_session, may come under an old name
 );
 
 CREATE TABLE invite (                      -- one-time link to enrol a passkey (ADR 0010)
@@ -202,6 +203,7 @@ CREATE TABLE reading (                     -- one person's relationship with a b
   takeaway   TEXT,
   finished_at TEXT,
   updated_at TEXT NOT NULL,
+  hidden_takeaway TEXT,                     -- kept aside while the person is a kid; theirs again as an adult
   PRIMARY KEY (person_id, book_id)
 );
 
@@ -251,6 +253,15 @@ CREATE TABLE idea_merge (                  -- who merged which idea into which, 
   merged_at      TEXT NOT NULL,
   undone_by      TEXT REFERENCES person(id) ON DELETE SET NULL,
   undone_at      TEXT
+);
+
+CREATE TABLE person_change (               -- who was added, approved, renamed, re-roled or removed, by whom, when
+  id         TEXT PRIMARY KEY NOT NULL,
+  person_id  TEXT REFERENCES person(id) ON DELETE SET NULL,
+  name       TEXT NOT NULL,                -- copied: the row outlives the person
+  change     TEXT NOT NULL,
+  by_id      TEXT REFERENCES person(id) ON DELETE SET NULL,
+  at         TEXT NOT NULL
 );
 
 CREATE TABLE idea_rename (                 -- who renamed which idea of the shared vocabulary, from what to what, and when

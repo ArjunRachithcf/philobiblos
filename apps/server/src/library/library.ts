@@ -171,7 +171,9 @@ export function setReading(db: Db, viewerId: string, personId: string, bookId: s
     finishedAt, updatedAt: now.toISOString(),
   };
   db.insert(t.reading).values(row).onConflictDoUpdate({ target: [t.reading.personId, t.reading.bookId], set: row }).run();
-  return { status: row.status, feedback: row.feedback, takeaway: row.takeaway, finishedAt: row.finishedAt };
+  // A takeaway goes back only to its own person, as in the library (gate round 2: an adult writing for a kid got the
+  // takeaway that kid wrote as an adult).
+  return { status: row.status, feedback: row.feedback, takeaway: viewer.id === p.id ? row.takeaway : null, finishedAt: row.finishedAt };
 }
 
 /** to-read < reading < abandoned < read: an import moves a reading up this order only, never down. */
@@ -229,6 +231,6 @@ export function addReadBook(db: Db, viewerId: string, personId: string, body: un
     }
     const r = tx.select().from(t.reading).where(and(eq(t.reading.personId, p.id), eq(t.reading.bookId, id))).get()!;
     const book = tx.select().from(t.book).where(eq(t.book.id, id)).get()!;
-    return { book: bookRef(book), reading: { status: r.status, feedback: r.feedback, takeaway: r.takeaway, finishedAt: r.finishedAt } };
+    return { book: bookRef(book), reading: { status: r.status, feedback: r.feedback, takeaway: viewer.id === p.id ? r.takeaway : null, finishedAt: r.finishedAt } };
   });
 }

@@ -61,6 +61,8 @@ export const session = sqliteTable('session', {
   lastSeenAt: text('last_seen_at').notNull(),
   expiresAt: text('expires_at').notNull(),
   passkeyId: text('passkey_id').references(() => passkey.id, { onDelete: 'cascade' }),
+  /** 1 for a session made before the cookie became __Host-philobiblos_session: only those may come under an old name. */
+  legacyCookie: integer('legacy_cookie').notNull().default(0),
 });
 
 export const invite = sqliteTable('invite', {
@@ -253,6 +255,8 @@ export const reading = sqliteTable('reading', {
   takeaway: text('takeaway'),
   finishedAt: text('finished_at'),
   updatedAt: text('updated_at').notNull(),
+  /** A takeaway kept aside while its person is a kid (people.ts becameKid), theirs again when they are an adult. */
+  hiddenTakeaway: text('hidden_takeaway'),
 }, (t) => [
   primaryKey({ columns: [t.personId, t.bookId] }),
   check('reading_status', sql`${t.status} IN ('to_read','reading','read','abandoned')`),
@@ -324,6 +328,19 @@ export const ideaMerge = sqliteTable('idea_merge', {
 });
 
 // Renames of the shared vocabulary's ideas (gate fixes): who, when, from what to what, as merges are logged.
+/**
+ * Changes to the household's people (gate round 2): who was added, approved, renamed, given another role or removed,
+ * by whom and when, for the admins (GET /people/changes). The person's name is copied: the row outlives them.
+ */
+export const personChange = sqliteTable('person_change', {
+  id: text('id').primaryKey(),
+  personId: text('person_id').references(() => person.id, { onDelete: 'set null' }),
+  name: text('name').notNull(),
+  change: text('change').notNull(),
+  byId: text('by_id').references(() => person.id, { onDelete: 'set null' }),
+  at: text('at').notNull(),
+});
+
 export const ideaRename = sqliteTable('idea_rename', {
   id: text('id').primaryKey(),
   ideaId: text('idea_id').notNull().references(() => idea.id),

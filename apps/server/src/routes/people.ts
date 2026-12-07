@@ -2,6 +2,8 @@
 // HomersLab and arrive with each request, so the changes here answer 409, except deciding who waits (ADR 0011).
 // Waiting people (household/waiting.ts): admins list them, and approve or decline each with a fresh sign-in, in both
 // modes; at most WAITING_DECISIONS an admin in its window (429 past it). An unknown id and a member's get the same 404.
+import { listChanges, recordChange } from '../household/changes';
+import { devicesOf, type PeopleNotice } from '../push/push';
 import type { FastifyInstance, FastifyReply, FastifyRequest } from 'fastify';
 import { and, count, eq } from 'drizzle-orm';
 import { alias } from 'drizzle-orm/sqlite-core';
@@ -58,12 +60,18 @@ function parse(body: unknown, partial: boolean): Partial<PersonInput> | string {
 }
 
 /**
- * A person's role changed or they were removed (standalone): told to the household's other admins and, unless they are
- * now a kid or gone, to the person (push/push.ts, the kind alone). Optional: tests leave it out.
+ * Someone in the household was added, approved, renamed, given another role or removed: told to the household's other
+ * admins and to the person, on the devices they had before the change when it ended them (push/push.ts, the kind
+ * alone). Optional: tests leave it out. Every change is also logged for the admins (household/changes.ts).
  */
-export type PeopleChanged = (o: { personId: string; by: string }) => void;
+export type PeopleChanged = (o: PeopleNotice) => void;
 
-export async function peopleRoutes(app: FastifyInstance, cfg: Config, db: Db, changed?: PeopleChanged) {
+export async function peopleRoutes(app: FastifyInstance, cfg: Config, db: Db, notice?: PeopleChanged) {
+  /** Logs a change and tells who should know; `devices`: the person's, taken before a change that ends them. */
+  const changed = (o: { personId: string; name: string; change: string; by: string; devices?: PeopleNotice['devices']; tell?: boolean }) => {
+    recordChange(db, { personId: o.personId, name: o.name, change: o.change, by: o.by });
+    if (o.tell !== false) notice?.({ personId: o.personId, by: o.by, devices: o.devices });
+  };
   const fail = (reply: FastifyReply, e: unknown) => {
     if (e instanceof HouseholdError) return reply.code(e.status).send({ error: e.message });
     throw e;
@@ -97,6 +105,12 @@ export async function peopleRoutes(app: FastifyInstance, cfg: Config, db: Db, ch
     void reply.code(429).send({ error: 'too many decisions at once: wait a few minutes' });
     return false;
   };
+
+  // The log of changes to people, for the admins (gate round 2).
+  app.get('/people/changes', async (req, reply) => {
+    if (!requireAdmin(req, reply)) return;
+    return { changes: listChanges(db) };
+  });
 
   app.get('/people/waiting', async (req, reply) => {
     if (!requireAdmin(req, reply)) return;
@@ -133,12 +147,21 @@ export async function peopleRoutes(app: FastifyInstance, cfg: Config, db: Db, ch
     if (typeof b !== 'object' || Array.isArray(b) || Object.keys(b).some((k) => k !== 'role') || (b.role !== undefined && b.role !== 'adult' && b.role !== 'admin')) {
       return reply.code(400).send({ error: 'role: adult (the default) or admin' });
     }
-    try { return view(db, approve(db, req.params.personId, (b.role as 'adult' | 'admin' | undefined) ?? 'adult', declinedKeyOf(cfg))); } catch (e) { return fail(reply, e); }
+    try {
+      const p = approve(db, req.params.personId, (b.role as 'adult' | 'admin' | undefined) ?? 'adult', declinedKeyOf(cfg));
+      changed({ personId: p.id, name: p.name, change: `approved as ${p.role}`, by: req.caller!.personId });
+      return view(db, p);
+    } catch (e) { return fail(reply, e); }
   });
 
   app.post<{ Params: { personId: string } }>('/people/waiting/:personId/decline', async (req, reply) => {
     if (!mayDecide(req, reply)) return;
-    try { decline(db, req.params.personId, declinedKeyOf(cfg)); return reply.code(204).send(); } catch (e) { return fail(reply, e); }
+    try {
+      const name = getPerson(db, req.params.personId)?.name;
+      decline(db, req.params.personId, declinedKeyOf(cfg));
+      if (name !== undefined) recordChange(db, { personId: req.params.personId, name, change: 'declined', by: req.caller!.personId });
+      return reply.code(204).send();
+    } catch (e) { return fail(reply, e); }
   });
 
   // The household's mail-domain rule under HomersLab (household/edge-mail.ts, slice 4b): 404 standalone (a join link
@@ -183,7 +206,11 @@ export async function peopleRoutes(app: FastifyInstance, cfg: Config, db: Db, ch
     if (!requireAdmin(req, reply) || managedElsewhere(reply) || !requireFreshSignIn(req, reply)) return;
     const input = parse(req.body, false);
     if (typeof input === 'string') return reply.code(400).send({ error: input });
-    try { return reply.code(201).send(view(db, addPerson(db, input as PersonInput))); } catch (e) { return fail(reply, e); }
+    try {
+      const p = addPerson(db, input as PersonInput);
+      changed({ personId: p.id, name: p.name, change: `added as ${p.role}`, by: req.caller!.personId });
+      return reply.code(201).send(view(db, p));
+    } catch (e) { return fail(reply, e); }
   });
 
   app.patch<{ Params: { personId: string } }>('/people/:personId', async (req, reply) => {
@@ -191,9 +218,16 @@ export async function peopleRoutes(app: FastifyInstance, cfg: Config, db: Db, ch
     const input = parse(req.body, true);
     if (typeof input === 'string') return reply.code(400).send({ error: input });
     try {
-      const before = getPerson(db, req.params.personId)?.role;
+      const before = getPerson(db, req.params.personId);
+      // Taken first: becoming a kid removes their devices, and they are still told of it, once.
+      const devices = devicesOf(db, req.params.personId);
       const p = editPerson(db, req.params.personId, input);
-      if (before !== p.role) changed?.({ personId: p.id, by: req.caller!.personId });
+      const what = before ? [
+        ...(before.role !== p.role ? [`role ${before.role} → ${p.role}`] : []),
+        ...(before.name !== p.name ? [`name ${before.name} → ${p.name}`] : []),
+        ...(before.handle !== p.handle ? [`handle ${before.handle} → ${p.handle}`] : []),
+      ] : [];
+      if (what.length) changed({ personId: p.id, name: p.name, change: what.join('; '), by: req.caller!.personId, devices: p.role === 'kid' ? devices : undefined });
       return view(db, p);
     } catch (e) { return fail(reply, e); }
   });
@@ -201,9 +235,11 @@ export async function peopleRoutes(app: FastifyInstance, cfg: Config, db: Db, ch
   app.delete<{ Params: { personId: string } }>('/people/:personId', async (req, reply) => {
     if (!requireAdmin(req, reply) || managedElsewhere(reply) || !requireFreshSignIn(req, reply)) return;
     try {
+      const gone = getPerson(db, req.params.personId);
+      const devices = devicesOf(db, req.params.personId);
       const { shares } = removePerson(db, req.params.personId, req.caller!.personId);
       removeShareFiles(cfg.dataDir, shares);
-      changed?.({ personId: req.params.personId, by: req.caller!.personId });
+      if (gone) changed({ personId: gone.id, name: gone.name, change: 'removed', by: req.caller!.personId, devices });
       return reply.code(204).send();
     } catch (e) { return fail(reply, e); }
   });

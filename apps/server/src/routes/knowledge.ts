@@ -33,9 +33,9 @@ export async function knowledgeRoutes(app: FastifyInstance, cfg: Config, db: Db)
   // The shared vocabulary, and your own themes apart (never anyone else's: knowledge/themes.ts).
   app.get('/ideas', async (req) => vocabulary(db, req.caller!.personId, language));
   // Any adult may merge (the shared vocabulary); admins may undo one.
-  app.get('/ideas/merges', async () => listMerges(db));
+  app.get('/ideas/merges', async (req) => listMerges(db, req.caller!.personId));
   // Renames of the shared vocabulary, logged like merges (who, when, from what).
-  app.get('/ideas/renames', async () => listRenames(db));
+  app.get('/ideas/renames', async (req) => listRenames(db, req.caller!.personId));
   app.post<{ Params: { mergeId: string } }>('/ideas/merges/:mergeId/undo', async (req, reply) => {
     if (!requireAdmin(req, reply)) return;
     try { return undoMerge(db, req.params.mergeId, req.caller!.personId); } catch (e) { return fail(reply, e); }

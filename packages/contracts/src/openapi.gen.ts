@@ -231,7 +231,7 @@ export interface paths {
         };
         get?: never;
         put?: never;
-        /** Admins, standalone: add an adult, an admin or a kid (under HomersLab, people come from HomersLab). Needs a sign-in in the last 10 minutes (403). The name is one plain line (no control, bidi or invisible characters). */
+        /** Admins, standalone: add an adult, an admin or a kid (under HomersLab, people come from HomersLab). Needs a sign-in in the last 10 minutes (403). The name is one plain line (no control, bidi or invisible characters). Logged (GET /people/changes) and told to the other admins (a `people` push). */
         post: operations["addPerson"];
         delete?: never;
         options?: never;
@@ -248,6 +248,23 @@ export interface paths {
         };
         /** Admins: the people who wait for approval (ADR 0011), newest first; at most 10 wait. A waiting person counts nowhere else and sees nothing. */
         get: operations["listWaiting"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/people/changes": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** Admins: the log of changes to the household's people (who was added, approved, declined, renamed, given another role or removed, and recovery links made on the server), newest first, at most 200. A removed person's rows keep their name. Each change but a decline is also told to the other admins and the person (push kind people). */
+        get: operations["listPeopleChanges"];
         put?: never;
         post?: never;
         delete?: never;
@@ -340,7 +357,7 @@ export interface paths {
         };
         get?: never;
         put?: never;
-        /** Admins, both modes: lets a waiting person in, as an adult (the default) or an admin; under HomersLab never above their Homeward role. Needs a fresh sign-in: standalone, one in the last 10 minutes; under HomersLab the edge's recent sign-in signal (ArjunRachithcf/homeward#253), so it is refused there until the edge sends it. 30 decisions in 10 minutes an admin. */
+        /** Admins, both modes: lets a waiting person in, as an adult (the default) or an admin; under HomersLab never above their Homeward role. Needs a fresh sign-in: standalone, one in the last 10 minutes; under HomersLab the edge's recent sign-in signal (ArjunRachithcf/homeward#253), so it is refused there until the edge sends it. 30 decisions in 10 minutes an admin. Logged (GET /people/changes) and told to the other admins and the person (a `people` push). */
         post: operations["approvePerson"];
         delete?: never;
         options?: never;
@@ -379,11 +396,11 @@ export interface paths {
         get?: never;
         put?: never;
         post?: never;
-        /** Admins, standalone: remove a person with their readings, passkeys, sessions and shares (their kept files too). The household's orders stay: the removed person's order lines become the remover's, without a why private to them. Needs a sign-in in the last 10 minutes (403); told to the other admins (a `people` push). */
+        /** Admins, standalone: remove a person with their readings, passkeys, sessions and shares (their kept files too). The household's orders stay: the removed person's order lines become the remover's, without a why private to them. Needs a sign-in in the last 10 minutes (403); logged, and told to the other admins and, on the devices they had, to the person (a `people` push). Ideas only their private rows used go with them, from the logs too. */
         delete: operations["removePerson"];
         options?: never;
         head?: never;
-        /** Admins, standalone: a person's name, role, handle or birth year. Needs a sign-in in the last 10 minutes (403). A role change is told to the household's other admins and to the person (a `people` push, its kind alone). Becoming a kid removes their passkeys, sessions, devices and share tokens (revoked: becoming an adult again brings none back). */
+        /** Admins, standalone: a person's name, role, handle or birth year. Needs a sign-in in the last 10 minutes (403). A change of role, name or handle is logged (GET /people/changes) and told to the household's other admins and to the person (a `people` push, its kind alone; a person made a kid is told on the devices they had). Becoming a kid removes their passkeys, sessions, devices and share tokens (revoked: becoming an adult again brings none back) and sets their takeaways aside (theirs again as an adult). */
         patch: operations["editPerson"];
         trace?: never;
     };
@@ -934,7 +951,7 @@ export interface paths {
             path?: never;
             cookie?: never;
         };
-        /** The shared vocabulary of idea names (ADR 0005; merged ideas left out), and your own themes apart. Another person's themes are never in it: a picked or typed theme is not part of the vocabulary until its owner shares it (ADR 0011). */
+        /** The shared vocabulary of idea names (ADR 0005; merged ideas left out), and your own themes apart. Another person's themes are never in it: a picked or typed theme is not part of the vocabulary until its owner shares it (ADR 0011). Nor an idea only rows private to someone else use (its name may come from their takeaways). */
         get: operations["listIdeas"];
         put?: never;
         post?: never;
@@ -959,7 +976,7 @@ export interface paths {
         delete?: never;
         options?: never;
         head?: never;
-        /** Rename an idea, or merge it into another (the household's shared vocabulary, ADR 0005): either name or mergeInto. Any adult may merge; a merge changes no book's rows (it decides nothing, private proposals stay their owner's) and is logged for an admin's undo. A person's own theme (ADR 0011) is renamed, or merged into another of their themes, by its owner only (an adult for a kid's); for anyone else it is 404, word for word as an unknown id, and no idea merges into it. */
+        /** Rename an idea, or merge it into another (the household's shared vocabulary, ADR 0005): either name or mergeInto. Any adult may merge; a merge changes no book's rows (it decides nothing, private proposals stay their owner's) and is logged for an admin's undo. A person's own theme (ADR 0011) is renamed, or merged into another of their themes, by its owner only (an adult for a kid's); for anyone else it is 404, word for word as an unknown id, and no idea merges into it. An idea only rows private to someone else use is 404 too, to rename or to merge into. */
         patch: operations["editIdea"];
         trace?: never;
     };
@@ -970,7 +987,7 @@ export interface paths {
             path?: never;
             cookie?: never;
         };
-        /** The merge log, newest first: which idea went into which, who merged it and when, and whether it was undone */
+        /** The merge log, newest first: which idea went into which, who merged it and when, and whether it was undone. Not a merge of an idea only rows private to someone else use. */
         get: operations["listMerges"];
         put?: never;
         post?: never;
@@ -987,7 +1004,7 @@ export interface paths {
             path?: never;
             cookie?: never;
         };
-        /** The rename log of the shared vocabulary, newest first (at most 200): which idea, from what name to what, who renamed it and when. A rename is one plain line (no control, bidi or invisible characters). */
+        /** The rename log of the shared vocabulary, newest first (at most 200): which idea, from what name to what, who renamed it and when. A rename is one plain line (no control, bidi or invisible characters). Not a rename of an idea only rows private to someone else use. */
         get: operations["listRenames"];
         put?: never;
         post?: never;
@@ -1592,6 +1609,18 @@ export interface components {
                 code: string;
                 digits: number;
             }[];
+        };
+        PersonChange: {
+            id: string;
+            /** @description null once the person was removed */
+            personId: string | null;
+            /** @description their name when it happened */
+            name: string;
+            change: string;
+            /** @description the admin who made it (null: on the server, or since removed) */
+            by: string | null;
+            /** Format: date-time */
+            at: string;
         };
         WaitingPerson: {
             id: string;
@@ -3180,6 +3209,30 @@ export interface operations {
                 };
                 content: {
                     "application/json": components["schemas"]["WaitingPerson"][];
+                };
+            };
+            401: components["responses"]["Unauthorized"];
+            403: components["responses"]["Forbidden"];
+        };
+    };
+    listPeopleChanges: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description OK */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": {
+                        changes: components["schemas"]["PersonChange"][];
+                    };
                 };
             };
             401: components["responses"]["Unauthorized"];
