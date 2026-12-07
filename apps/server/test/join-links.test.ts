@@ -43,7 +43,7 @@ async function app(cfg = standalone(), db = household(), o: { push?: Egress; flo
 afterEach(async () => { for (const b of open) await b.app.close(); open = []; });
 
 const home = (db: Db, cidr = HOME) => db.insert(t.homeNetwork).values({ cidr, addedBy: 'p_alex', addedAt: new Date().toISOString() }).run();
-const sessionAgo = (db: Db, personId: string, minutes: number) => `philobiblos_session=${createSession(db, personId, null, new Date(Date.now() - minutes * 60_000)).token}`;
+const sessionAgo = (db: Db, personId: string, minutes: number) => `__Host-philobiblos_session=${createSession(db, personId, null, new Date(Date.now() - minutes * 60_000)).token}`;
 const post = (a: BuiltApp['app'], url: string, payload: object, o: { remote?: string; cookie?: string } = {}) =>
   a.inject({ method: 'POST', url, payload, remoteAddress: o.remote ?? HOME_ADDR, headers: { origin: ORIGIN, ...(o.cookie ? { cookie: o.cookie } : {}) } });
 

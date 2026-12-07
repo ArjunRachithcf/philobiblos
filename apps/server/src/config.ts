@@ -176,9 +176,13 @@ export function loadConfig(given: NodeJS.ProcessEnv = process.env): Config {
   // Under HomersLab it names who may send X-HomersLab-Person: the edge's one address, never a range a neighbour is in.
   if (mode === 'homerslab' && !edgeAddress(trustedProxy)) throw new Error('PHILOBIBLOS_TRUSTED_PROXY must be the edge\'s one address in homerslab mode (no range, no list)');
   const origin = parseOrigin(env.PHILOBIBLOS_ORIGIN ?? `http://localhost:${port}`);
-  const smtp = parseSmtp(env);
+  const egress = env.PHILOBIBLOS_EGRESS !== 'off';
+  const parsedSmtp = parseSmtp(env);
   // Join codes are standalone's: under HomersLab the verified address comes from the edge (slice 4b), and nothing sends mail.
-  if (mode === 'homerslab' && smtp) throw new Error('PHILOBIBLOS_SMTP_* is for standalone join codes only: leave it out in homerslab mode');
+  if (mode === 'homerslab' && parsedSmtp) throw new Error('PHILOBIBLOS_SMTP_* is for standalone join codes only: leave it out in homerslab mode');
+  // PHILOBIBLOS_EGRESS=off: nothing leaves, mail neither. SMTP then counts as unset (no code is sent, the mail-domain rule
+  // is not offered), whatever PHILOBIBLOS_SMTP_* says.
+  const smtp = egress ? parsedSmtp : null;
   return {
     mode,
     dataDir,
@@ -200,14 +204,14 @@ export function loadConfig(given: NodeJS.ProcessEnv = process.env): Config {
       : env.PHILOBIBLOS_SEALING_KEY_FILE ? { file: env.PHILOBIBLOS_SEALING_KEY_FILE, create: false }
       : mode === 'standalone' ? { file: join(resolve(env.PHILOBIBLOS_KEYS_DIR ?? './keys'), 'sealing.key'), create: true } : null,
     workDir: env.PHILOBIBLOS_WORK_DIR ? resolve(env.PHILOBIBLOS_WORK_DIR) : null,
-    egress: env.PHILOBIBLOS_EGRESS !== 'off',
+    egress,
     ollamaUrl: env.OLLAMA_URL ? parseOllama(env.OLLAMA_URL) : null,
     imap: parseImap(env),
     mailRecipients: (env.PHILOBIBLOS_MAIL_RECIPIENTS ?? '').split(',').map((d) => d.trim().toLowerCase()).filter((d) => /^[^@\s]+@[^@\s]+$/.test(d)),
     pushHosts: parsePushHosts(env.PHILOBIBLOS_PUSH_HOSTS),
     arcSealers: (env.PHILOBIBLOS_MAIL_ARC_SEALERS ?? '').split(',').map((d) => d.trim().toLowerCase()).filter(Boolean),
     smtp,
-    publicMailDomains: smtp || edgeEmail ? readPublicMailDomains(env.PHILOBIBLOS_PUBLIC_MAIL_DOMAINS_FILE || fileURLToPath(new URL('../../../mail-providers/public-domains.txt', import.meta.url))) : new Set(),
+    publicMailDomains: smtp || edgeEmail ? readPublicMailDomains(env.PHILOBIBLOS_PUBLIC_MAIL_DOMAINS_FILE || shippedPublicMailDomainsFile()) : new Set(),
     connectorDirs: {
       builtin: env.PHILOBIBLOS_BUILTIN_CONNECTORS_DIR === 'none' ? null : resolve(env.PHILOBIBLOS_BUILTIN_CONNECTORS_DIR || fileURLToPath(new URL('../../../connectors', import.meta.url))),
       local: env.PHILOBIBLOS_CONNECTORS_DIR ? resolve(env.PHILOBIBLOS_CONNECTORS_DIR) : null,
@@ -303,6 +307,15 @@ function parseSmtp(env: NodeJS.ProcessEnv): SmtpSettings | null {
   };
 }
 
+
+/**
+ * The list of public mail providers that ships with Philobiblos. Resolved from this file, which sits at the same depth
+ * in src/ and in the bundled dist/ (a module in a subfolder would resolve it outside the repository once bundled).
+ */
+export function shippedPublicMailDomainsFile(): string {
+  return fileURLToPath(new URL('../../../mail-providers/public-domains.txt', import.meta.url));
+}
+
 /**
  * The shipped list of public mail providers' domains: one a line, `#` starts a comment. A list that cannot be read
  * stops Philobiblos (the rule it guards would otherwise accept anyone with such an address).
@@ -313,6 +326,16 @@ export function readPublicMailDomains(file: string): ReadonlySet<string> {
   const domains = text.split('\n').map((l) => l.replace(/#.*/, '').trim().toLowerCase()).filter(Boolean);
   if (!domains.length) throw new Error(`PHILOBIBLOS_PUBLIC_MAIL_DOMAINS_FILE: ${file} names no domain`);
   return new Set(domains);
+}
+
+/**
+ * Whether a domain is a public mail provider's: one on the list, or any subdomain of one (a provider's `mail.` name, a
+ * hosted provider's per-person subdomain), so the list needs only the registered names (gate round 2).
+ */
+export function isPublicMailDomain(list: ReadonlySet<string>, domain: string): boolean {
+  const labels = domain.toLowerCase().replace(/\.$/, '').split('.');
+  for (let i = 0; i < labels.length - 1; i++) if (list.has(labels.slice(i).join('.'))) return true;
+  return false;
 }
 
 /**

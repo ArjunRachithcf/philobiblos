@@ -85,6 +85,14 @@ export function addressKey(address: string | null | undefined): string {
 }
 
 /**
+ * The key a request is limited by (sign-in steps, their rate limits): its client address (forwarded only from the trusted
+ * proxy) by addressKey, or the proxy's own when it names no one. Never Fastify's req.ip, which is the proxy's for all.
+ */
+export function clientKey(list: Cidr[] | null, peer: string | undefined, forwarded: string | string[] | undefined): string {
+  return addressKey(clientAddress(list, peer, forwarded) ?? peer);
+}
+
+/**
  * PHILOBIBLOS_TRUSTED_PROXY under HomersLab: the edge's one address (ADR 0009, contracts/homerslab-app.yaml), never a
  * range or a list, since whoever is in it may name any person and role.
  */

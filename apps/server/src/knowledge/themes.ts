@@ -10,6 +10,7 @@
 // unknown id). Adults act for kids (household/people.ts actsFor): a kid's themes are picked by the household's adults,
 // who all see them; a kid never signs in (auth/hook.ts). Its weight in a score comes with new rows in
 // contracts/scoring-vectors.json; until then a theme changes no score (nothing in packages/scoring reads it).
+import { hiddenIdeas } from './private-ideas';
 import { and, asc, count, eq } from 'drizzle-orm';
 import { ulid } from 'ulid';
 import bands from '../../../../locales/themes/bands.json';
@@ -247,8 +248,10 @@ export function editTheme(db: Db, viewerId: string, themeId: string, b: { name?:
 
 /** GET /ideas: the shared vocabulary (ideas not merged into another), and the viewer's own themes apart. Nobody else's. */
 export function vocabulary(db: Db, viewerId: string, language: string) {
+  // Not an idea only rows private to someone else use (knowledge/private-ideas.ts).
+  const hidden = hiddenIdeas(db, viewerId);
   const ideas = db.select({ id: t.idea.id, name: t.idea.name, mergedInto: t.idea.mergedInto }).from(t.idea).all()
-    .filter((i) => !i.mergedInto).map(({ id, name }) => ({ id, name })).sort((a, b) => a.name.localeCompare(b.name));
+    .filter((i) => !i.mergedInto && !hidden.has(i.id)).map(({ id, name }) => ({ id, name })).sort((a, b) => a.name.localeCompare(b.name));
   const me = getPerson(db, viewerId)!;
   return { ideas, themes: themesOf(db, me, language).map(({ id, name }) => ({ id, name })) };
 }

@@ -633,7 +633,7 @@ describe('the routes: admins, a fresh sign-in to connect, Settings shows what co
     const accept = (await built.app.inject({ url: '/api/settings', headers: { cookie: admin } })).json().mail.oauth.allowsVersion;
     const adult = sessionCookie(db, 'p_sam');
     expect((await built.app.inject({ method: 'POST', url: '/api/mail/oauth/start', headers: h(adult), payload: { accept } })).statusCode).toBe(403);
-    const old = `philobiblos_session=${createSession(db, 'p_alex', null, new Date(Date.now() - 11 * 60_000)).token}`;
+    const old = `__Host-philobiblos_session=${createSession(db, 'p_alex', null, new Date(Date.now() - 11 * 60_000)).token}`;
     const stale = await built.app.inject({ method: 'POST', url: '/api/mail/oauth/start', headers: h(old), payload: { accept } });
     expect(stale.statusCode).toBe(403);
     expect(stale.json().error).toBe('sign in again to do this');

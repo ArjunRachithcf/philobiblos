@@ -2,7 +2,7 @@
 
 The Backlog has one filter bar. A query is space-separated terms; quoted values may contain spaces. Terms are ANDed.
 A leading `-` negates a qualifier. Free words match title and author. Unknown qualifiers are returned in `queryErrors`
-and ignored (never a 500). Clicking any label in the list appends its qualifier, replacing an existing one of the same key.
+and ignored (never a 500); so is a term with a control or invisible (Default_Ignorable) character. Clicking any label in the list appends its qualifier, replacing an existing one of the same key.
 
 | Qualifier | Values | Example |
 |---|---|---|

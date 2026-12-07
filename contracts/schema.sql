@@ -21,7 +21,8 @@ CREATE TABLE person (
   admitted_link TEXT,                     -- slice 3: the join link whose rules let them in (kept after it goes)
   admitted_by   TEXT,                     -- slice 3: the admin who made that link (kept after they go)
   admitted_domain TEXT,                   -- slice 4a: the mail domain that matched (never the address)
-  first_visit_at TEXT                     -- slice 5: when they finished or skipped their first visit; NULL: it opens for them
+  first_visit_at TEXT,                    -- slice 5: when they finished or skipped their first visit; NULL: it opens for them
+  passkey_enrolled INTEGER NOT NULL DEFAULT 0 -- 1 once they enrolled a passkey, ever (kept when they become a kid): an admin's invite is refused for them
 );
 CREATE UNIQUE INDEX person_handle ON person(handle);
 
@@ -45,7 +46,8 @@ CREATE TABLE session (                     -- a signed-in browser; the cookie ho
   created_at   TEXT NOT NULL,
   last_seen_at TEXT NOT NULL,
   expires_at   TEXT NOT NULL,              -- absolute end; idle sessions end earlier (see ADR 0010)
-  passkey_id   TEXT REFERENCES passkey(id) ON DELETE CASCADE -- the passkey that signed in: removing it ends the session
+  passkey_id   TEXT REFERENCES passkey(id) ON DELETE CASCADE, -- the passkey that signed in: removing it ends the session
+  legacy_cookie INTEGER NOT NULL DEFAULT 0 -- 1: made before __Host-philobiblos_session, may come under an old name
 );
 
 CREATE TABLE invite (                      -- one-time link to enrol a passkey (ADR 0010)
@@ -201,15 +203,18 @@ CREATE TABLE reading (                     -- one person's relationship with a b
   takeaway   TEXT,
   finished_at TEXT,
   updated_at TEXT NOT NULL,
+  hidden_takeaway TEXT,                     -- kept aside while the person is a kid; theirs again as an adult
   PRIMARY KEY (person_id, book_id)
 );
 
 -- Knowledge --------------------------------------------------------------
 CREATE TABLE idea (
   id        TEXT PRIMARY KEY NOT NULL,
-  name      TEXT NOT NULL UNIQUE,
-  merged_into TEXT REFERENCES idea(id)
+  name      TEXT NOT NULL,              -- as people see it, never marked
+  merged_into TEXT REFERENCES idea(id),
+  name_dup  INTEGER NOT NULL DEFAULT 0  -- 0, or what keeps apart a name another person's hidden idea holds (round 4)
 );
+CREATE UNIQUE INDEX idea_name_dup ON idea (name, name_dup);
 
 CREATE TABLE book_idea (
   book_id    TEXT NOT NULL REFERENCES book(id) ON DELETE CASCADE,
@@ -249,7 +254,37 @@ CREATE TABLE idea_merge (                  -- who merged which idea into which, 
   merged_by      TEXT REFERENCES person(id) ON DELETE SET NULL,
   merged_at      TEXT NOT NULL,
   undone_by      TEXT REFERENCES person(id) ON DELETE SET NULL,
-  undone_at      TEXT
+  undone_at      TEXT,
+  private_to     TEXT REFERENCES person(id) ON DELETE CASCADE -- made while the idea was only private rows': its maker's alone
+);
+
+CREATE TABLE person_change (               -- who was added, approved, renamed, re-roled or removed, by whom, when
+  id         TEXT PRIMARY KEY NOT NULL,
+  person_id  TEXT REFERENCES person(id) ON DELETE SET NULL,
+  name       TEXT NOT NULL,                -- copied: the row outlives the person
+  change     TEXT NOT NULL,
+  by_id      TEXT REFERENCES person(id) ON DELETE SET NULL,
+  at         TEXT NOT NULL,
+  kind       TEXT NOT NULL DEFAULT 'other' -- added, approved, declined, role, name, handle, removed, recovery
+);
+
+CREATE TABLE pending_notice (              -- people notices past the hourly limit, kept across a restart (round 3)
+  id         TEXT PRIMARY KEY NOT NULL,     -- p:<person id> to tell, or d:<device id> of a device the change ends
+  person_id  TEXT REFERENCES person(id) ON DELETE CASCADE,
+  endpoint   TEXT,                          -- a device's, copied: its own row goes with the change
+  p256dh     TEXT,
+  auth       TEXT,
+  at         TEXT NOT NULL
+);
+
+CREATE TABLE idea_rename (                 -- who renamed which idea of the shared vocabulary, from what to what, and when
+  id          TEXT PRIMARY KEY NOT NULL,
+  idea_id     TEXT NOT NULL REFERENCES idea(id),
+  from_name   TEXT NOT NULL,
+  to_name     TEXT NOT NULL,
+  renamed_by  TEXT REFERENCES person(id) ON DELETE SET NULL,
+  renamed_at  TEXT NOT NULL,
+  private_to  TEXT REFERENCES person(id) ON DELETE CASCADE -- made while the idea was only private rows': its maker's alone
 );
 
 CREATE TABLE book_link (                   -- candidate builds on a book (the "↳" links), with a reason

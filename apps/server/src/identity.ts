@@ -1,5 +1,7 @@
 // The HomersLab forwarded identity (ADR 0001, ADR 0009). The headers count only when the request comes straight from
-// the configured proxy (PHILOBIBLOS_TRUSTED_PROXY, net/proxy.ts); from anywhere else they are ignored.
+// the configured proxy (PHILOBIBLOS_TRUSTED_PROXY, net/proxy.ts); from anywhere else they are ignored. Each must come
+// once: a request with any of them twice (read from the raw header list, since Node joins repeats with ", ") has no
+// identity. X-HomersLab-Name is percent-encoded UTF-8 (edgeName), one plain line.
 //
 // X-HomersLab-Email (philobiblos#34 slice 4b, ArjunRachithcf/homeward#248): the person's mail address, which the edge
 // sets only once their sign-in verified it, after deleting a client's copy, and only for an app whose manifest asks
@@ -9,6 +11,7 @@
 import type { Config } from './config';
 import { edgeAddress, isTrustedProxy } from './net/proxy';
 import { plainAddress } from './net/smtp';
+import { plainName } from './household/names';
 
 export const PERSON_HEADER = 'x-homerslab-person';
 export const NAME_HEADER = 'x-homerslab-name';
@@ -46,18 +49,56 @@ function one(headers: Headers, name: string): string | null {
   return t ? t : null;
 }
 
-export function resolveIdentity(cfg: Pick<Config, 'mode' | 'trustedProxy'> & Partial<Pick<Config, 'edgeEmail'>>, remoteAddress: string | undefined, headers: Headers): Identity | null {
+/** The identity headers: each must come once. */
+const IDENTITY_HEADERS = [PERSON_HEADER, NAME_HEADER, ROLE_HEADER, EMAIL_HEADER, 'x-homerslab-auth-time'];
+
+/**
+ * Whether any identity header came more than once. Node joins a repeated header it does not know with ", " into one
+ * string (an array only for a few, set-cookie among them), so the joined value cannot tell; the raw header list can.
+ */
+export function repeatedIdentityHeader(rawHeaders: readonly string[] | undefined): boolean {
+  if (!rawHeaders) return false;
+  const seen = new Set<string>();
+  for (let i = 0; i < rawHeaders.length; i += 2) {
+    const n = rawHeaders[i]!.toLowerCase();
+    if (!IDENTITY_HEADERS.includes(n)) continue;
+    if (seen.has(n)) return true;
+    seen.add(n);
+  }
+  return false;
+}
+
+/** The longest name kept, in code points (a surrogate pair is never cut in two). */
+export const NAME_MAX = 60;
+
+/**
+ * X-HomersLab-Name as Philobiblos keeps it, or null (the person is then called by the name they had, or "Someone"). The
+ * contract: UTF-8, percent-encoded (RFC 3986), since a header carries bytes Node reads as Latin-1; plain printable ASCII
+ * is taken as it is. A malformed escape, invalid UTF-8, or a raw byte outside ASCII is no name. Then cut to NAME_MAX code
+ * points and one plain line (household/names.ts plainName: no control, bidi or invisible characters).
+ */
+export function edgeName(raw: string | null): string | null {
+  if (raw === null || raw.length > 4096) return null;
+  if (/[^\x20-\x7e]/.test(raw)) return null;
+  let decoded: string;
+  try { decoded = raw.includes('%') ? decodeURIComponent(raw) : raw; } catch { return null; }
+  return plainName(Array.from(decoded.trim()).slice(0, NAME_MAX).join(''), NAME_MAX * 2);
+}
+
+export function resolveIdentity(cfg: Pick<Config, 'mode' | 'trustedProxy'> & Partial<Pick<Config, 'edgeEmail'>>, remoteAddress: string | undefined, headers: Headers, rawHeaders?: readonly string[]): Identity | null {
   // The edge's one address only (config.ts refuses a range or a list in homerslab mode; checked here again).
   if (cfg.mode !== 'homerslab' || !edgeAddress(cfg.trustedProxy) || !isTrustedProxy(cfg.trustedProxy, remoteAddress)) return null;
+  // An identity header sent twice is no identity at all: the edge sets each once, so a second is not the edge's.
+  if (repeatedIdentityHeader(rawHeaders)) return null;
   const id = one(headers, PERSON_HEADER);
-  if (!id || id.length > 200) return null;
+  // A comma is what a repeated header becomes when joined: never part of an id.
+  if (!id || id.length > 200 || id.includes(',')) return null;
   // The role exactly as HomersLab sends it: no case folding, no trimming.
   const rawRole = headers[ROLE_HEADER];
   const role = typeof rawRole === 'string' ? rawRole : null;
-  const name = one(headers, NAME_HEADER);
   return {
     externalId: id,
-    name: name ? name.slice(0, 60) : null,
+    name: edgeName(one(headers, NAME_HEADER)),
     role: role === 'admin' || role === 'adult' || role === 'kid' ? role : null,
     via: 'homerslab',
     // Only when the manifest asks for it (and the edge's contract carries it); never trimmed or merged.

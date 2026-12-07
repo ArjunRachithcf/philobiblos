@@ -100,7 +100,7 @@ paths:
     post:
       tags: [household]
       operationId: addPerson
-      summary: 'Admins, standalone: add an adult, an admin or a kid (under HomersLab, people come from HomersLab)'
+      summary: 'Admins, standalone: add an adult, an admin or a kid (under HomersLab, people come from HomersLab). Needs a sign-in in the last 10 minutes (403). The name is one plain line (no control, bidi or invisible characters). Logged (GET /people/changes) and told to the other admins (a `people` push).'
       requestBody: { required: true, content: { application/json: { schema: { $ref: '#/components/schemas/PersonInput' } } } }
       responses: { '401': { $ref: '#/components/responses/Unauthorized' }, '403': { $ref: '#/components/responses/Forbidden' }, '201': { description: Created, content: { application/json: { schema: { $ref: '#/components/schemas/Person' } } } }, '400': { description: Bad request, content: { application/json: { schema: { $ref: '#/components/schemas/Error' } } } }, '409': { description: 'The handle is taken, or the household is managed by HomersLab', content: { application/json: { schema: { $ref: '#/components/schemas/Error' } } } } }
   /people/waiting:
@@ -109,6 +109,16 @@ paths:
       operationId: listWaiting
       summary: 'Admins: the people who wait for approval (ADR 0011), newest first; at most 10 wait. A waiting person counts nowhere else and sees nothing.'
       responses: { '401': { $ref: '#/components/responses/Unauthorized' }, '403': { $ref: '#/components/responses/Forbidden' }, '200': { description: OK, content: { application/json: { schema: { type: array, items: { $ref: '#/components/schemas/WaitingPerson' } } } } } }
+  /people/changes:
+    get:
+      tags: [household]
+      operationId: listPeopleChanges
+      summary: 'Admins: the log of changes to the household''s people (who was added, approved, declined, renamed, given another role or removed, and recovery links made on the server), newest first, 100 a page (`next`: the `before` of the next page). The first page also holds the latest 50 role changes, removals and recovery links of the filter, however many changes came after them. A removed person''s rows keep their name. Each change but a decline is also told to the other admins and the person (push kind people).'
+      parameters:
+        - { name: before, in: query, required: false, schema: { type: string, maxLength: 64 }, description: 'a change''s id (the last page''s `next`): the changes older than it' }
+        - { name: person, in: query, required: false, schema: { type: string, maxLength: 64 }, description: 'only this person''s changes' }
+        - { name: kind, in: query, required: false, schema: { enum: [added, approved, declined, role, name, handle, removed, recovery] }, description: 'only this kind' }
+      responses: { '400': { description: 'Not a kind, or not an id', content: { application/json: { schema: { $ref: '#/components/schemas/Error' } } } }, '401': { $ref: '#/components/responses/Unauthorized' }, '403': { $ref: '#/components/responses/Forbidden' }, '200': { description: OK, content: { application/json: { schema: { type: object, required: [changes, next], additionalProperties: false, properties: { changes: { type: array, maxItems: 150, items: { $ref: '#/components/schemas/PersonChange' } }, next: { type: [string, 'null'], description: 'the `before` of the next page; null: none' } } } } } } }
   /people/home-networks:
     get:
       tags: [household]
@@ -157,7 +167,7 @@ paths:
     post:
       tags: [household]
       operationId: approvePerson
-      summary: 'Admins, both modes: lets a waiting person in, as an adult (the default) or an admin; under HomersLab never above their Homeward role. Needs a fresh sign-in: standalone, one in the last 10 minutes; under HomersLab the edge''s recent sign-in signal (ArjunRachithcf/homeward#253), so it is refused there until the edge sends it. 30 decisions in 10 minutes an admin.'
+      summary: 'Admins, both modes: lets a waiting person in, as an adult (the default) or an admin; under HomersLab never above their Homeward role. Needs a fresh sign-in: standalone, one in the last 10 minutes; under HomersLab the edge''s recent sign-in signal (ArjunRachithcf/homeward#253), so it is refused there until the edge sends it. 30 decisions in 10 minutes an admin. Logged (GET /people/changes) and told to the other admins and the person (a `people` push).'
       requestBody: { required: false, content: { application/json: { schema: { type: object, additionalProperties: false, properties: { role: { enum: [adult, admin] } } } } } }
       responses: { '401': { $ref: '#/components/responses/Unauthorized' }, '403': { $ref: '#/components/responses/Forbidden' }, '200': { description: 'Approved: the person as a member now', content: { application/json: { schema: { $ref: '#/components/schemas/Person' } } } }, '400': { description: Bad request, content: { application/json: { schema: { $ref: '#/components/schemas/Error' } } } }, '404': { description: 'No one waits with that id (a member''s id gets the same answer)', content: { application/json: { schema: { $ref: '#/components/schemas/Error' } } } }, '409': { description: 'Above their Homeward role', content: { application/json: { schema: { $ref: '#/components/schemas/Error' } } } }, '429': { description: Too many decisions; wait, content: { application/json: { schema: { $ref: '#/components/schemas/Error' } } } } }
   /people/waiting/{personId}/decline:
@@ -172,12 +182,13 @@ paths:
     patch:
       tags: [household]
       operationId: editPerson
+      summary: 'Admins, standalone: a person''s name, role, handle or birth year. Needs a sign-in in the last 10 minutes (403). A change of role, name or handle is logged (GET /people/changes) and told to the household''s other admins and to the person (a `people` push, its kind alone; a person made a kid is told on the devices they had). Becoming a kid removes their passkeys, sessions, devices and share tokens (revoked: becoming an adult again brings none back) and sets their takeaways aside (theirs again as an adult).'
       requestBody: { required: true, content: { application/json: { schema: { $ref: '#/components/schemas/PersonPatch' } } } }
       responses: { '401': { $ref: '#/components/responses/Unauthorized' }, '403': { $ref: '#/components/responses/Forbidden' }, '200': { description: OK, content: { application/json: { schema: { $ref: '#/components/schemas/Person' } } } }, '400': { description: Bad request, content: { application/json: { schema: { $ref: '#/components/schemas/Error' } } } }, '404': { description: No such person, content: { application/json: { schema: { $ref: '#/components/schemas/Error' } } } }, '409': { description: 'The last admin cannot stop being one; the handle is taken; or managed by HomersLab', content: { application/json: { schema: { $ref: '#/components/schemas/Error' } } } } }
     delete:
       tags: [household]
       operationId: removePerson
-      summary: 'Admins, standalone: remove a person with their readings, passkeys and sessions'
+      summary: 'Admins, standalone: remove a person with their readings, passkeys, sessions and shares (their kept files too). The household''s orders stay: the removed person''s order lines become the remover''s, without a why private to them. Needs a sign-in in the last 10 minutes (403); logged, and told to the other admins and, on the devices they had, to the person (a `people` push). Ideas only their private rows used go with them, from the logs too.'
       responses: { '401': { $ref: '#/components/responses/Unauthorized' }, '403': { $ref: '#/components/responses/Forbidden' }, '204': { description: Removed }, '404': { description: No such person, content: { application/json: { schema: { $ref: '#/components/schemas/Error' } } } }, '409': { description: 'Not yourself, not the last admin; or managed by HomersLab', content: { application/json: { schema: { $ref: '#/components/schemas/Error' } } } } }
   /people/{personId}/first-visit:
     parameters: [{ name: personId, in: path, required: true, schema: { type: string } }]
@@ -277,7 +288,7 @@ paths:
     post:
       tags: [household]
       operationId: invitePerson
-      summary: 'Admins, standalone: a one-time link (7 days) for an adult''s first passkey; the link is in this response only. Needs a sign-in in the last 10 minutes (403 otherwise). People who have a passkey add more themselves (/me/passkeys/invite).'
+      summary: 'Admins, standalone: a one-time link (7 days) for an adult''s first passkey, ever; the link is in this response only. Needs a sign-in in the last 10 minutes (403 otherwise). People who have a passkey add more themselves (/me/passkeys/invite); someone who ever had one (a kid since, say) gets no invite again (409): `philobiblos recover <handle>` on the server.'
       responses: { '401': { $ref: '#/components/responses/Unauthorized' }, '403': { $ref: '#/components/responses/Forbidden' }, '201': { description: Created, content: { application/json: { schema: { type: object, required: [url, expiresAt], properties: { url: { type: string }, expiresAt: { type: string } } } } } }, '404': { description: No such person, content: { application/json: { schema: { $ref: '#/components/schemas/Error' } } } }, '409': { description: 'Kids never sign in; the person already has a passkey; or managed by HomersLab', content: { application/json: { schema: { $ref: '#/components/schemas/Error' } } } } }
   /me/passkeys:
     get: { tags: [auth], operationId: myPasskeys, responses: { '404': { description: 'Not under HomersLab (Homeward holds the passkeys)', content: { application/json: { schema: { $ref: '#/components/schemas/Error' } } } }, '401': { $ref: '#/components/responses/Unauthorized' }, '403': { $ref: '#/components/responses/Forbidden' }, '200': { description: OK, content: { application/json: { schema: { type: array, items: { $ref: '#/components/schemas/Passkey' } } } } } } }
@@ -402,22 +413,28 @@ paths:
     get:
       tags: [brain]
       operationId: listIdeas
-      summary: 'The shared vocabulary of idea names (ADR 0005; merged ideas left out), and your own themes apart. Another person''s themes are never in it: a picked or typed theme is not part of the vocabulary until its owner shares it (ADR 0011).'
+      summary: 'The shared vocabulary of idea names (ADR 0005; merged ideas left out), and your own themes apart. Another person''s themes are never in it: a picked or typed theme is not part of the vocabulary until its owner shares it (ADR 0011). Nor an idea only rows private to someone else use (its name may come from their takeaways).'
       responses: { '401': { $ref: '#/components/responses/Unauthorized' }, '403': { $ref: '#/components/responses/Forbidden' }, '200': { description: OK, content: { application/json: { schema: { type: object, required: [ideas, themes], properties: { ideas: { type: array, items: { $ref: '#/components/schemas/IdeaRef' } }, themes: { type: array, description: 'your own themes only', items: { $ref: '#/components/schemas/IdeaRef' } } } } } } } }
   /ideas/{ideaId}:
     parameters: [{ name: ideaId, in: path, required: true, schema: {type: string} }]
     patch:
       tags: [brain]
       operationId: editIdea
-      summary: 'Rename an idea, or merge it into another (the household''s shared vocabulary, ADR 0005): either name or mergeInto. Any adult may merge; a merge changes no book''s rows (it decides nothing, private proposals stay their owner''s) and is logged for an admin''s undo. A person''s own theme (ADR 0011) is renamed, or merged into another of their themes, by its owner only (an adult for a kid''s); for anyone else it is 404, word for word as an unknown id, and no idea merges into it.'
+      summary: 'Rename an idea, or merge it into another (the household''s shared vocabulary, ADR 0005): either name or mergeInto. Any adult may merge; a merge changes no book''s rows (it decides nothing, private proposals stay their owner''s) and is logged for an admin''s undo. A person''s own theme (ADR 0011) is renamed, or merged into another of their themes, by its owner only (an adult for a kid''s); for anyone else it is 404, word for word as an unknown id, and no idea merges into it. An idea only rows private to someone else use is 404 too, to rename or to merge into.'
       requestBody: { required: true, content: { application/json: { schema: { type: object, minProperties: 1, maxProperties: 1, additionalProperties: false, properties: { name: { type: string, minLength: 1, maxLength: 60 }, mergeInto: {type: string} } } } } }
       responses: { '400': { description: Bad request, content: { application/json: { schema: { $ref: '#/components/schemas/Error' } } } }, '404': { description: 'No such idea (or another person''s theme)', content: { application/json: { schema: { $ref: '#/components/schemas/Error' } } } }, '409': { description: Another idea has that name, content: { application/json: { schema: { $ref: '#/components/schemas/Error' } } } }, '401': { $ref: '#/components/responses/Unauthorized' }, '403': { $ref: '#/components/responses/Forbidden' }, '200': { description: 'The idea (after a merge, the one it went into)', content: { application/json: { schema: { type: object, required: [id, name], properties: { id: {type: string}, name: {type: string} } } } } } }
   /ideas/merges:
     get:
       tags: [brain]
       operationId: listMerges
-      summary: 'The merge log, newest first: which idea went into which, who merged it and when, and whether it was undone'
+      summary: 'The merge log, newest first: which idea went into which, who merged it and when, and whether it was undone. Not a merge of an idea only rows private to someone else use.'
       responses: { '401': { $ref: '#/components/responses/Unauthorized' }, '403': { $ref: '#/components/responses/Forbidden' }, '200': { description: OK, content: { application/json: { schema: { type: array, items: { type: object, required: [id, idea, into, mergedBy, mergedAt, undone], properties: { id: {type: string}, idea: { $ref: '#/components/schemas/IdeaRef' }, into: { $ref: '#/components/schemas/IdeaRef' }, mergedBy: { type: [string, 'null'] }, mergedAt: {type: string}, undone: {type: boolean} } } } } } } }
+  /ideas/renames:
+    get:
+      tags: [brain]
+      operationId: listRenames
+      summary: 'The rename log of the shared vocabulary, newest first (at most 200): which idea, from what name to what, who renamed it and when. A rename is one plain line (no control, bidi or invisible characters). Not a rename of an idea only rows private to someone else use.'
+      responses: { '401': { $ref: '#/components/responses/Unauthorized' }, '403': { $ref: '#/components/responses/Forbidden' }, '200': { description: OK, content: { application/json: { schema: { type: array, items: { type: object, required: [id, idea, from, to, renamedBy, renamedAt], properties: { id: {type: string}, idea: { type: object, required: [id], properties: { id: { type: string } } }, from: {type: string}, to: {type: string}, renamedBy: { type: [string, 'null'] }, renamedAt: {type: string} } } } } } } }
   /ideas/merges/{mergeId}/undo:
     parameters: [{ name: mergeId, in: path, required: true, schema: {type: string} }]
     post:
@@ -493,9 +510,9 @@ paths:
     post:
       tags: [settings]
       operationId: addPushSubscription
-      summary: 'This browser''s subscription (PushSubscription.toJSON()), for you: https at a browser''s push service, a P-256 key and a 16-byte secret; at most 10 a person (409); the same endpoint moves to you; 10 saves in 10 minutes'
+      summary: 'This browser''s subscription (PushSubscription.toJSON()), for you: https at a browser''s push service, a P-256 key and a 16-byte secret; at most 10 a person (409); your own endpoint saved again is replaced; one another person saved stays theirs (409: they turn notifications off on that device first); 10 saves in 10 minutes'
       requestBody: { required: true, content: { application/json: { schema: { type: object, required: [endpoint, keys], additionalProperties: false, properties: { endpoint: { type: string, maxLength: 1024 }, expirationTime: { type: [number, 'null'] }, keys: { type: object, required: [p256dh, auth], additionalProperties: false, properties: { p256dh: { type: string }, auth: { type: string } } } } } } } }
-      responses: { '401': { $ref: '#/components/responses/Unauthorized' }, '403': { $ref: '#/components/responses/Forbidden' }, '400': { description: Bad request, content: { application/json: { schema: { $ref: '#/components/schemas/Error' } } } }, '409': { description: 'At most 10 devices a person', content: { application/json: { schema: { $ref: '#/components/schemas/Error' } } } }, '429': { description: Too many saves, content: { application/json: { schema: { $ref: '#/components/schemas/Error' } } } }, '503': { description: 'No usable sealing key', content: { application/json: { schema: { $ref: '#/components/schemas/Error' } } } }, '201': { description: Saved, content: { application/json: { schema: { type: object, required: [id], properties: { id: { type: string } } } } } } }
+      responses: { '401': { $ref: '#/components/responses/Unauthorized' }, '403': { $ref: '#/components/responses/Forbidden' }, '400': { description: Bad request, content: { application/json: { schema: { $ref: '#/components/schemas/Error' } } } }, '409': { description: 'At most 10 devices a person, or the device gets another person''s notifications', content: { application/json: { schema: { $ref: '#/components/schemas/Error' } } } }, '429': { description: Too many saves, content: { application/json: { schema: { $ref: '#/components/schemas/Error' } } } }, '503': { description: 'No usable sealing key', content: { application/json: { schema: { $ref: '#/components/schemas/Error' } } } }, '201': { description: Saved, content: { application/json: { schema: { type: object, required: [id], properties: { id: { type: string } } } } } } }
   /push/subscriptions/{id}:
     delete: { tags: [settings], operationId: removePushSubscription, parameters: [{ name: id, in: path, required: true, schema: {type: string} }], responses: { '401': { $ref: '#/components/responses/Unauthorized' }, '403': { $ref: '#/components/responses/Forbidden' }, '404': { description: 'Not one of yours', content: { application/json: { schema: { $ref: '#/components/schemas/Error' } } } }, '204': { description: Removed } } }
   /push/test:
@@ -617,6 +634,18 @@ components:
           readOnly: true
           description: 'GET /settings only: every currency this server knows, with its digits, for Settings'' choice of the household''s (philobiblos#62)'
           items: { type: object, required: [code, digits], properties: { code: { type: string, pattern: '^[A-Z]{3}$' }, digits: { type: integer, minimum: 0 } } }
+    PersonChange:
+      type: object
+      required: [id, personId, name, kind, change, by, at]
+      additionalProperties: false
+      properties:
+        id: { type: string }
+        personId: { type: [string, 'null'], description: 'null once the person was removed' }
+        kind: { enum: [added, approved, declined, role, name, handle, removed, recovery, other], description: 'what happened (other: a change logged before kinds were)' }
+        name: { type: string, description: 'their name when it happened' }
+        change: { type: string, maxLength: 300 }
+        by: { type: [string, 'null'], description: 'the admin who made it (null: on the server, or since removed)' }
+        at: { type: string, format: date-time }
     WaitingPerson:
       type: object
       required: [id, name, arrivedAt, via, joinLink, fromHomeNetwork, matchesRules, verifiedAddress, declinedBefore, mayBeAdmin]

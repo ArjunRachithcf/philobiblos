@@ -200,7 +200,7 @@ export function inboxItems(db: Db): void {
 }
 
 export function sessionCookie(db: Db, personId: string): string {
-  return `philobiblos_session=${createSession(db, personId).token}`;
+  return `__Host-philobiblos_session=${createSession(db, personId).token}`;
 }
 
 /**

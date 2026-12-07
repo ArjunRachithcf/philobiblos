@@ -213,7 +213,9 @@ describe('surroundings that cannot be read fail closed, and say why', () => {
 
   it('ipv6.disable=1 (no /proc/net/ipv6_route): every address a hop, the reason named for the log and People', () => {
     const s = readSurroundings(sys({ files: { '/proc/net/ipv6_route': enoent() } }));
-    expect(s).toEqual({ container: true, known: false, hops: [], onLink: [], unknown: 'no-ipv6-route' });
+    // Still unknown (join links fail closed), but the IPv4 hops and networks are read (gate round 2: the edge check).
+    expect(s).toMatchObject({ container: true, known: false, unknown: 'no-ipv6-route' });
+    expect(isHop(s, '203.0.113.9')).toBe(true);
     expect(surroundingsWarning(s)).toMatch(/ipv6\.disable=1.*no join link opens/);
   });
 

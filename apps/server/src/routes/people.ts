@@ -2,6 +2,8 @@
 // HomersLab and arrive with each request, so the changes here answer 409, except deciding who waits (ADR 0011).
 // Waiting people (household/waiting.ts): admins list them, and approve or decline each with a fresh sign-in, in both
 // modes; at most WAITING_DECISIONS an admin in its window (429 past it). An unknown id and a member's get the same 404.
+import { CHANGE_KINDS, listChanges, recordChange, type PersonChangeKind } from '../household/changes';
+import { devicesOf, type PeopleNotice } from '../push/push';
 import type { FastifyInstance, FastifyReply, FastifyRequest } from 'fastify';
 import { and, count, eq } from 'drizzle-orm';
 import { alias } from 'drizzle-orm/sqlite-core';
@@ -19,6 +21,8 @@ import { declinedKeyOf, wasDeclined } from '../household/declined';
 import { EdgeMailError, edgeMailOffered, setEdgeMailDomain, storedEdgeMailDomain } from '../household/edge-mail';
 import { firstVisitOpen } from '../knowledge/themes';
 import { Limiter } from '../shares/tokens';
+import { plainName } from '../household/names';
+import { removeShareFiles } from '../shares/shares';
 
 /** Approvals and declines an admin may make: 30 in 10 minutes. */
 export const WAITING_DECISIONS = { max: 30, windowMs: 10 * 60_000 };
@@ -33,8 +37,10 @@ function parse(body: unknown, partial: boolean): Partial<PersonInput> | string {
   for (const k of Object.keys(b)) if (!['name', 'role', 'handle', 'birthYear'].includes(k)) return `unknown field ${k}`;
   const out: Partial<PersonInput> = {};
   if (b.name !== undefined) {
-    if (typeof b.name !== 'string' || !b.name.trim() || b.name.length > 60) return 'name: 1 to 60 characters';
-    out.name = b.name;
+    // One plain line (household/names.ts), as a joiner's own name: no control, bidi or invisible characters.
+    const name = typeof b.name === 'string' && b.name.length <= 60 ? plainName(b.name, 60) : null;
+    if (!name) return 'name: one line of 1 to 60 characters';
+    out.name = name;
   } else if (!partial) return 'name is required';
   if (b.role !== undefined) {
     if (typeof b.role !== 'string' || !ROLES.has(b.role)) return 'role: admin, adult or kid';
@@ -53,7 +59,19 @@ function parse(body: unknown, partial: boolean): Partial<PersonInput> | string {
   return out;
 }
 
-export async function peopleRoutes(app: FastifyInstance, cfg: Config, db: Db) {
+/**
+ * Someone in the household was added, approved, renamed, given another role or removed: told to the household's other
+ * admins and to the person, on the devices they had before the change when it ended them (push/push.ts, the kind
+ * alone). Optional: tests leave it out. Every change is also logged for the admins (household/changes.ts).
+ */
+export type PeopleChanged = (o: PeopleNotice) => void;
+
+export async function peopleRoutes(app: FastifyInstance, cfg: Config, db: Db, notice?: PeopleChanged) {
+  /** Logs a change and tells who should know; `devices`: the person's, taken before a change that ends them. */
+  const changed = (o: { personId: string; name: string; changes: [PersonChangeKind, string][]; by: string; devices?: PeopleNotice['devices'] }) => {
+    for (const [kind, change] of o.changes) recordChange(db, { personId: o.personId, name: o.name, kind, change, by: o.by });
+    notice?.({ personId: o.personId, by: o.by, devices: o.devices });
+  };
   const fail = (reply: FastifyReply, e: unknown) => {
     if (e instanceof HouseholdError) return reply.code(e.status).send({ error: e.message });
     throw e;
@@ -87,6 +105,15 @@ export async function peopleRoutes(app: FastifyInstance, cfg: Config, db: Db) {
     void reply.code(429).send({ error: 'too many decisions at once: wait a few minutes' });
     return false;
   };
+
+  // The log of changes to people, for the admins (gate round 2).
+  app.get<{ Querystring: { before?: string; person?: string; kind?: string } }>('/people/changes', async (req, reply) => {
+    if (!requireAdmin(req, reply)) return;
+    const { before, person, kind } = req.query ?? {};
+    if (kind !== undefined && !(CHANGE_KINDS as readonly string[]).includes(kind)) return reply.code(400).send({ error: `kind: one of ${CHANGE_KINDS.join(', ')}` });
+    for (const v of [before, person]) if (v !== undefined && (typeof v !== 'string' || v.length > 64)) return reply.code(400).send({ error: 'before and person are ids' });
+    return listChanges(db, { before, personId: person, kind: kind as PersonChangeKind | undefined });
+  });
 
   app.get('/people/waiting', async (req, reply) => {
     if (!requireAdmin(req, reply)) return;
@@ -123,12 +150,21 @@ export async function peopleRoutes(app: FastifyInstance, cfg: Config, db: Db) {
     if (typeof b !== 'object' || Array.isArray(b) || Object.keys(b).some((k) => k !== 'role') || (b.role !== undefined && b.role !== 'adult' && b.role !== 'admin')) {
       return reply.code(400).send({ error: 'role: adult (the default) or admin' });
     }
-    try { return view(db, approve(db, req.params.personId, (b.role as 'adult' | 'admin' | undefined) ?? 'adult', declinedKeyOf(cfg))); } catch (e) { return fail(reply, e); }
+    try {
+      const p = approve(db, req.params.personId, (b.role as 'adult' | 'admin' | undefined) ?? 'adult', declinedKeyOf(cfg));
+      changed({ personId: p.id, name: p.name, changes: [['approved', `approved as ${p.role}`]], by: req.caller!.personId });
+      return view(db, p);
+    } catch (e) { return fail(reply, e); }
   });
 
   app.post<{ Params: { personId: string } }>('/people/waiting/:personId/decline', async (req, reply) => {
     if (!mayDecide(req, reply)) return;
-    try { decline(db, req.params.personId, declinedKeyOf(cfg)); return reply.code(204).send(); } catch (e) { return fail(reply, e); }
+    try {
+      const name = getPerson(db, req.params.personId)?.name;
+      decline(db, req.params.personId, declinedKeyOf(cfg));
+      if (name !== undefined) recordChange(db, { personId: req.params.personId, name, kind: 'declined', change: 'declined', by: req.caller!.personId });
+      return reply.code(204).send();
+    } catch (e) { return fail(reply, e); }
   });
 
   // The household's mail-domain rule under HomersLab (household/edge-mail.ts, slice 4b): 404 standalone (a join link
@@ -167,23 +203,48 @@ export async function peopleRoutes(app: FastifyInstance, cfg: Config, db: Db) {
     money: getMoney(db),
   }));
 
+  // Adding, changing and removing people need an admin's fresh sign-in, as deciding who waits does: an old, stolen admin
+  // cookie cannot make someone an admin, or a kid (which removes their passkeys).
   app.post('/people', async (req, reply) => {
-    if (!requireAdmin(req, reply) || managedElsewhere(reply)) return;
+    if (!requireAdmin(req, reply) || managedElsewhere(reply) || !requireFreshSignIn(req, reply)) return;
     const input = parse(req.body, false);
     if (typeof input === 'string') return reply.code(400).send({ error: input });
-    try { return reply.code(201).send(view(db, addPerson(db, input as PersonInput))); } catch (e) { return fail(reply, e); }
+    try {
+      const p = addPerson(db, input as PersonInput);
+      changed({ personId: p.id, name: p.name, changes: [['added', `added as ${p.role}`]], by: req.caller!.personId });
+      return reply.code(201).send(view(db, p));
+    } catch (e) { return fail(reply, e); }
   });
 
   app.patch<{ Params: { personId: string } }>('/people/:personId', async (req, reply) => {
-    if (!requireAdmin(req, reply) || managedElsewhere(reply)) return;
+    if (!requireAdmin(req, reply) || managedElsewhere(reply) || !requireFreshSignIn(req, reply)) return;
     const input = parse(req.body, true);
     if (typeof input === 'string') return reply.code(400).send({ error: input });
-    try { return view(db, editPerson(db, req.params.personId, input)); } catch (e) { return fail(reply, e); }
+    try {
+      const before = getPerson(db, req.params.personId);
+      // Taken first: becoming a kid removes their devices, and they are still told of it, once.
+      const devices = devicesOf(db, req.params.personId);
+      const p = editPerson(db, req.params.personId, input);
+      const what: [PersonChangeKind, string][] = before ? [
+        ...(before.role !== p.role ? [['role', `role ${before.role} → ${p.role}`] as [PersonChangeKind, string]] : []),
+        ...(before.name !== p.name ? [['name', `name ${before.name} → ${p.name}`] as [PersonChangeKind, string]] : []),
+        ...(before.handle !== p.handle ? [['handle', `handle ${before.handle} → ${p.handle}`] as [PersonChangeKind, string]] : []),
+      ] : [];
+      if (what.length) changed({ personId: p.id, name: p.name, changes: what, by: req.caller!.personId, devices: p.role === 'kid' ? devices : undefined });
+      return view(db, p);
+    } catch (e) { return fail(reply, e); }
   });
 
   app.delete<{ Params: { personId: string } }>('/people/:personId', async (req, reply) => {
-    if (!requireAdmin(req, reply) || managedElsewhere(reply)) return;
-    try { removePerson(db, req.params.personId, req.caller!.personId); return reply.code(204).send(); } catch (e) { return fail(reply, e); }
+    if (!requireAdmin(req, reply) || managedElsewhere(reply) || !requireFreshSignIn(req, reply)) return;
+    try {
+      const gone = getPerson(db, req.params.personId);
+      const devices = devicesOf(db, req.params.personId);
+      const { shares } = removePerson(db, req.params.personId, req.caller!.personId);
+      removeShareFiles(cfg.dataDir, shares);
+      if (gone) changed({ personId: gone.id, name: gone.name, changes: [['removed', 'removed']], by: req.caller!.personId, devices });
+      return reply.code(204).send();
+    } catch (e) { return fail(reply, e); }
   });
 
   app.post<{ Params: { personId: string } }>('/people/:personId/invites', async (req, reply) => {
@@ -191,8 +252,11 @@ export async function peopleRoutes(app: FastifyInstance, cfg: Config, db: Db) {
     const p = getPerson(db, req.params.personId);
     if (!p) return reply.code(404).send({ error: 'no such person' });
     if (p.role === 'kid') return reply.code(409).send({ error: 'kids never sign in; adults act for them' });
-    // Once someone has a passkey, only they add more (an admin cannot slip a passkey into an adult's account).
+    // Once someone has a passkey, only they add more (an admin cannot slip a passkey into an adult's account); and once
+    // they ever had one, never again by an admin's invite, even after a round trip as a kid took their passkeys away:
+    // whoever lost theirs gets a recovery link from the server (`philobiblos recover <handle>`).
     if (hasPasskey(p.id)) return reply.code(409).send({ error: 'they already sign in; they add passkeys themselves' });
+    if (p.passkeyEnrolled === 1) return reply.code(409).send({ error: 'they have signed in before: only a recovery link from the server gives them a passkey again (philobiblos recover)' });
     if (!fresh(req, reply)) return;
     const { url, expiresAt } = createInvite(db, cfg, { kind: 'admin', personId: p.id, createdBy: req.caller!.personId });
     return reply.code(201).send({ url, expiresAt: expiresAt.toISOString() });

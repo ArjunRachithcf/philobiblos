@@ -195,7 +195,7 @@ export class AiJobs {
         const tag = await runAi(db, s.model, 'tagBook', { book: ref, ...(blurb ? { blurb } : {}), ideaVocabulary: vocabulary, kidsThemes: [...KIDS_THEMES] }, { budget: s.budget, address: s.address, inputKey: s.inputKey });
         // A name the household has: a proposed tag in that idea. Any other name stays a proposal by name only: no idea
         // row, so it is in no later prompt's vocabulary unless a person confirms it (knowledge/from-run.ts).
-        const known = (tag.output.ideas ?? []).map((x) => ({ x, ideaId: knownIdea(db, x.name) }));
+        const known = (tag.output.ideas ?? []).map((x) => ({ x, ideaId: knownIdea(db, x.name, '') }));
         ideas += proposeBookIdeas(db, tag.runId, known.flatMap(({ x, ideaId }) => (ideaId ? [{ bookId: b.id, ideaId, layer: x.layer, confidence: x.confidence }] : [])));
         ideas += proposeNewIdeas(db, tag.runId, known.flatMap(({ x, ideaId }) => (ideaId ? [] : [{ bookId: b.id, name: x.name, layer: x.layer, confidence: x.confidence }])));
         const candIdeas = (tag.output.ideas ?? []).map((x) => ({ name: x.name, layer: x.layer, confidence: x.confidence }));

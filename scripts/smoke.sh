@@ -48,9 +48,9 @@ test -s "$work/data/shelf.sqlite"
 grep -q "^http://localhost:$port/setup#" "$work/data/setup-link.txt"
 # the recovery CLI is in the image (ADR 0010); with no admin yet it refuses, and prints no link
 out="$(PHILOBIBLOS_IMAGE="$tag" docker compose -p "$project" --project-directory "$work" -f "$PWD/docker-compose.yml" exec -T philobiblos philobiblos recover alex 2>&1 || true)"
-grep -q "no admin with the handle alex" <<<"$out" || { echo "philobiblos recover: $out" >&2; exit 1; }
+grep -q "no admin or adult with the handle alex" <<<"$out" || { echo "philobiblos recover: $out" >&2; exit 1; }
 out="$(PHILOBIBLOS_IMAGE="$tag" docker compose -p "$project" --project-directory "$work" -f "$PWD/docker-compose.yml" exec -T philobiblos shelf recover alex 2>&1 || true)"
-grep -q "shelf is now philobiblos" <<<"$out" && grep -q "no admin with the handle alex" <<<"$out" || { echo "shelf recover (until 0.2.0): $out" >&2; exit 1; }
+grep -q "shelf is now philobiblos" <<<"$out" && grep -q "no admin or adult with the handle alex" <<<"$out" || { echo "shelf recover (until 0.2.0): $out" >&2; exit 1; }
 # the media worker (ADR 0009): no network at all, nothing reachable from it, and it re-encodes a job the server hands it
 dc() { PHILOBIBLOS_IMAGE="$tag" docker compose -p "$project" --project-directory "$work" -f "$PWD/docker-compose.yml" "$@"; }
 [ "$(docker inspect -f '{{.HostConfig.NetworkMode}}' "$(dc ps -q philobiblos-worker)")" = none ] || { echo "the worker has a network" >&2; exit 1; }
@@ -87,10 +87,11 @@ while IFS= read -r line; do env_args+=(-e "$line"); done < <(
 port2=$((port + 1))
 # PHILOBIBLOS_EDGE_IDENTITY, PHILOBIBLOS_TRUSTED_PROXY and PHILOBIBLOS_ORIGIN are HomersLab's to give; stand-ins here. The
 # identity contract is the one the manifest asks (HomersLab sets it so): on homerslab-v2 the image also reads its list of
-# public mail providers (the mail-domain rule, philobiblos#34 slice 4b).
+# public mail providers (the mail-domain rule, philobiblos#34 slice 4b). The edge's stand-in is a documentation address:
+# loopback, or the container's gateway, is refused at start (net/networks.ts edgeHopProblem).
 edge="$(awk '/^  edge:/{print $2}' contracts/homerslab-app.yaml)"
 [ -n "$edge" ] || { echo "no identity.edge in the manifest" >&2; exit 1; }
-docker run -d --name "$hl" "${env_args[@]}" -e PHILOBIBLOS_EDGE_IDENTITY="$edge" -e PHILOBIBLOS_TRUSTED_PROXY=127.0.0.1 -e PHILOBIBLOS_ORIGIN=https://philobiblos.example.org \
+docker run -d --name "$hl" "${env_args[@]}" -e PHILOBIBLOS_EDGE_IDENTITY="$edge" -e PHILOBIBLOS_TRUSTED_PROXY=192.0.2.10 -e PHILOBIBLOS_ORIGIN=https://philobiblos.example.org \
   --read-only --tmpfs /tmp --cap-drop ALL --security-opt no-new-privileges:true \
   -v "$hl-data:/data" -p "127.0.0.1:$port2:8080" "$tag" >/dev/null
 wait_health "http://127.0.0.1:$port2/api/health" homerslab

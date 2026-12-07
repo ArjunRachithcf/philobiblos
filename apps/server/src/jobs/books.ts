@@ -139,7 +139,7 @@ export async function refreshCovers(db: Db, egress: Egress, o: { dataDir: string
       continue;
     }
     let r;
-    try { r = await media(o.workDir, 'image.reencode', image); } catch (e) {
+    try { r = await media(o.workDir, 'image.reencode', image, { owner: 'covers' }); } catch (e) {
       if (e instanceof MediaUnavailable) return { status: 'blocked', detail: `stopped after ${i} of ${books.length}: ${e.message}` };
       throw e;
     }

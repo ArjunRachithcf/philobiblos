@@ -5,6 +5,7 @@
 // it, kept whatever happens to the run): only that person sees its reason and decides it; for everyone else it does
 // not exist as a proposal (404, not 403: no hint that it is there). A decided private link still counts for scores (a
 // link between two books is the household's); others see a neutral reason in its place.
+import { freeNameDup, hiddenIdeas } from './private-ideas';
 import { and, desc, eq, inArray, ne } from 'drizzle-orm';
 import { alias } from 'drizzle-orm/sqlite-core';
 import { ulid } from 'ulid';
@@ -15,6 +16,7 @@ import { getPerson } from '../household/people';
 import { allCandidates } from '../backlog/backlog';
 import { bookRef } from '../library/library';
 import { countedTags, type Reader } from './tags';
+import { plainName } from '../household/names';
 import { confirmIdeaProposal } from './from-run';
 import { editTheme, themesOf } from './themes';
 
@@ -132,18 +134,34 @@ export function editIdea(db: Db, ideaId: string, body: unknown, by: string | nul
     if (theme) return { id: theme.id, name: theme.name };
   }
   if (!idea || idea.mergedInto) throw new KnowledgeError(404, 'no such idea');
+  // Another person's private idea is not there for them (knowledge/private-ideas.ts): neither renamed nor merged.
+  const hidden = by ? hiddenIdeas(db, by) : new Set<string>();
+  if (hidden.has(ideaId)) throw new KnowledgeError(404, 'no such idea');
 
   if (b.name !== undefined) {
     // At most NAME_MAX as sent too, as the OpenAPI schema says (60 once trimmed alone would take more).
-    const name = typeof b.name === 'string' && b.name.length <= NAME_MAX ? b.name.replace(/\s+/g, ' ').trim() : '';
-    if (!name || name.length > NAME_MAX) throw new KnowledgeError(400, `name: 1 to ${NAME_MAX} characters`);
-    if (db.select().from(t.idea).where(and(eq(t.idea.name, name), ne(t.idea.id, ideaId))).get()) throw new KnowledgeError(409, 'another idea has that name: merge into it instead');
-    db.update(t.idea).set({ name }).where(eq(t.idea.id, ideaId)).run();
+    // One plain line (household/names.ts, as a theme's name): no control, bidi or invisible characters, which would make
+    // a shared name read as something else to the rest of the household.
+    const name = typeof b.name === 'string' && b.name.length <= NAME_MAX ? plainName(b.name.replace(/[ \t]+/g, ' '), NAME_MAX) : null;
+    if (!name) throw new KnowledgeError(400, `name: one line of 1 to ${NAME_MAX} characters`);
+    // Only an idea the renamer can see takes the name from them (round 3): one hidden from them (someone else's private
+    // idea) neither refuses it nor shows; the two are then kept apart by `name_dup`, never by the name (private-ideas.ts).
+    const same = db.select({ id: t.idea.id }).from(t.idea).where(and(ne(t.idea.id, ideaId), eq(t.idea.name, name))).all();
+    if (same.some((i) => !hidden.has(i.id))) throw new KnowledgeError(409, 'another idea has that name: merge into it instead');
+    if (name === idea.name) return { id: ideaId, name };
+    const dup = freeNameDup(db, name, ideaId);
+    // Logged as merges are (GET /ideas/renames): who renamed the household's idea, from what, and when. A rename of an
+    // idea only private rows use is its maker's to see, then and later.
+    const priv = by && hiddenIdeas(db, '').has(ideaId) ? by : null;
+    db.transaction((tx) => {
+      tx.update(t.idea).set({ name, nameDup: dup }).where(eq(t.idea.id, ideaId)).run();
+      tx.insert(t.ideaRename).values({ id: ulid(), ideaId, fromName: idea.name, toName: name, renamedBy: by, renamedAt: now.toISOString(), privateTo: priv }).run();
+    });
     return { id: ideaId, name };
   }
 
   const into = typeof b.mergeInto === 'string' ? db.select().from(t.idea).where(eq(t.idea.id, b.mergeInto)).get() : undefined;
-  if (!into || into.mergedInto) throw new KnowledgeError(404, 'no such idea to merge into');
+  if (!into || into.mergedInto || hidden.has(into.id)) throw new KnowledgeError(404, 'no such idea to merge into');
   if (into.id === ideaId) throw new KnowledgeError(400, 'an idea cannot merge into itself');
   // No row changes: a merge decides nothing (a private proposal stays its owner's, waiting). The idea points at the
   // other one, and so do the ideas that pointed at it (one step); the log keeps what changed, for an admin's undo.
@@ -151,20 +169,34 @@ export function editIdea(db: Db, ideaId: string, body: unknown, by: string | nul
     const repointed = tx.select({ id: t.idea.id }).from(t.idea).where(eq(t.idea.mergedInto, ideaId)).all().map((r) => r.id);
     tx.update(t.idea).set({ mergedInto: into.id }).where(eq(t.idea.mergedInto, ideaId)).run();
     tx.update(t.idea).set({ mergedInto: into.id }).where(eq(t.idea.id, ideaId)).run();
-    tx.insert(t.ideaMerge).values({ id: ulid(), ideaId, intoId: into.id, repointedJson: JSON.stringify(repointed), mergedBy: by, mergedAt: now.toISOString() }).run();
+    const everyonesHidden = hiddenIdeas(tx as unknown as Db, '');
+    const priv = by && (everyonesHidden.has(ideaId) || everyonesHidden.has(into.id)) ? by : null;
+    tx.insert(t.ideaMerge).values({ id: ulid(), ideaId, intoId: into.id, repointedJson: JSON.stringify(repointed), mergedBy: by, mergedAt: now.toISOString(), privateTo: priv }).run();
   });
   return { id: into.id, name: into.name };
 }
 
 /** GET /ideas/merges: the merge log, newest first (who, when, what; undone or not). */
-export function listMerges(db: Db) {
+export function listMerges(db: Db, viewer = '') {
+  const hidden = hiddenIdeas(db, viewer);
   const a = alias(t.idea, 'a');
   const b = alias(t.idea, 'b');
   const who = alias(t.person, 'who');
   return db.select({ m: t.ideaMerge, idea: a.name, into: b.name, by: who.name }).from(t.ideaMerge)
     .innerJoin(a, eq(a.id, t.ideaMerge.ideaId)).innerJoin(b, eq(b.id, t.ideaMerge.intoId)).leftJoin(who, eq(who.id, t.ideaMerge.mergedBy))
     .orderBy(desc(t.ideaMerge.mergedAt)).all()
+    .filter(({ m }) => !hidden.has(m.ideaId) && !hidden.has(m.intoId) && (m.privateTo === null || m.privateTo === viewer))
     .map(({ m, idea, into, by }) => ({ id: m.id, idea: { id: m.ideaId, name: idea }, into: { id: m.intoId, name: into }, mergedBy: by ?? null, mergedAt: m.mergedAt, undone: m.undoneAt !== null }));
+}
+
+/** GET /ideas/renames: the rename log, newest first (who, when, from what to what), at most 200. */
+export function listRenames(db: Db, viewer = '') {
+  const who = alias(t.person, 'who');
+  const hidden = hiddenIdeas(db, viewer);
+  return db.select({ r: t.ideaRename, by: who.name }).from(t.ideaRename).leftJoin(who, eq(who.id, t.ideaRename.renamedBy))
+    .orderBy(desc(t.ideaRename.renamedAt), desc(t.ideaRename.id)).all()
+    .filter(({ r }) => !hidden.has(r.ideaId) && (r.privateTo === null || r.privateTo === viewer)).slice(0, 200)
+    .map(({ r, by }) => ({ id: r.id, idea: { id: r.ideaId }, from: r.fromName, to: r.toName, renamedBy: by ?? null, renamedAt: r.renamedAt }));
 }
 
 /** POST /ideas/merges/{id}/undo (admins): the idea stands on its own again, with the ideas the merge re-pointed. */
@@ -187,9 +219,9 @@ export function undoMerge(db: Db, mergeId: string, by: string, now = new Date())
  * GET /people/{id}/brain: an adult's ideas with their layers, and the edges between ideas (ADR 0005). `reader`: an AI
  * run's (ai/jobs.ts suggest), which leaves out book ideas private to anyone but that run's person. `own`: the person is
  * the viewer, whose own themes (knowledge/themes.ts) are ideas with no books yet (gaps); nobody else's brain, and no AI
- * run, has them.
+ * run, has them. `viewer`: the person reading it in the app, for whom book ideas private to anyone else never count.
  */
-export function getBrain(db: Db, personId: string, reader?: Reader, own?: { language: string }): S['Brain'] {
+export function getBrain(db: Db, personId: string, reader?: Reader, own?: { language: string }, viewer?: string): S['Brain'] {
   const p = getPerson(db, personId);
   if (!p) throw new KnowledgeError(404, 'no such person');
   if (p.role === 'kid') throw new KnowledgeError(404, 'kids have an emotional map, not a brain (see their library)');
@@ -199,10 +231,11 @@ export function getBrain(db: Db, personId: string, reader?: Reader, own?: { lang
   const owned = new Set(db.selectDistinct({ id: t.copy.bookId }).from(t.copy).all().map((r) => r.id));
   // The person's open candidates with their scores (packages/scoring, as the Backlog shows them): the best one fills
   // each layer's "next".
-  const candScore = new Map(allCandidates(db).filter((c) => c.personId === p.id && c.state === 'open').map((c) => [c.book.id, c.score ?? -Infinity]));
+  const candScore = new Map(allCandidates(db, new Date(), viewer ?? '').filter((c) => c.personId === p.id && c.state === 'open').map((c) => [c.book.id, c.score ?? -Infinity]));
 
   // What counts (spec §6, knowledge/tags.ts): merged ideas read under the idea they went into; rejected never counts.
-  const tags = countedTags(db, undefined, reader);
+  // `viewer`: who reads it in the app (no AI run): book ideas private to anyone else count for them neither.
+  const tags = countedTags(db, undefined, reader ?? (viewer ? { as: viewer } : undefined));
   const mineTags = tags.filter((r) => read.has(r.bookId) || (owned.has(r.bookId) && !notUnread.has(r.bookId)) || candScore.has(r.bookId));
   const bookIds = [...new Set(mineTags.map((r) => r.bookId))];
   const books = new Map(bookIds.length ? db.select().from(t.book).where(inArray(t.book.id, bookIds)).all().map((b) => [b.id, bookRef(b)]) : []);

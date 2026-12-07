@@ -58,9 +58,9 @@ self.addEventListener('fetch', (e) => {
 // Notifications (Web Push, the server's push/push.ts): a push carries only its kind, no words, so the text is the
 // device's language's (PUSH_TEXT, English when there is none yet; philobiblos#27 adds the household's locale) and never text
 // from the message; a tap opens This month on Philobiblos's own origin (Household for `join`: someone waits to join, for
-// admins), whatever the message says.
+// admins; and for `people`: someone in the household was added, approved, renamed, given another role or removed), whatever the message says.
 const PUSH_TEXT = {
-  en: { plan: 'This month’s plan is ready.', test: 'Notifications from Philobiblos work on this device.', join: 'Someone is waiting to join the household.', other: 'Philobiblos has something new.' },
+  en: { plan: 'This month’s plan is ready.', test: 'Notifications from Philobiblos work on this device.', join: 'Someone is waiting to join the household.', people: 'Someone in the household changed: see who is in it.', other: 'Philobiblos has something new.' },
 };
 const own = (o, k) => typeof k === 'string' && Object.prototype.hasOwnProperty.call(o, k);
 self.addEventListener('push', (e) => {
@@ -70,7 +70,7 @@ self.addEventListener('push', (e) => {
   const text = own(PUSH_TEXT, lang) ? PUSH_TEXT[lang] : PUSH_TEXT.en;
   const body = kind !== 'other' && own(text, kind) ? text[kind] : text.other;
   // The page a tap opens, from Philobiblos's own list: never a URL from the message.
-  const page = kind === 'join' ? '/household' : '/month';
+  const page = kind === 'join' || kind === 'people' ? '/household' : '/month';
   e.waitUntil(self.registration.showNotification('Philobiblos', { body, tag: 'philobiblos', icon: '/icon-192.png', data: { page } }));
 });
 self.addEventListener('notificationclick', (e) => {

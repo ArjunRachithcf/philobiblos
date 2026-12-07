@@ -76,15 +76,20 @@ export function ensureSetupLink(db: Db, cfg: Pick<Config, 'mode' | 'origin' | 'd
 }
 
 /**
- * `philobiblos recover <handle>`: a one-time link (24 hours) for an existing admin to enrol a new passkey, written to the
- * same file as the setup link. For the person who runs Philobiblos's container (they hold the data folder anyway).
+ * `philobiblos recover <handle>`: a one-time link (24 hours) for a member who lost their passkeys (an admin, or an adult
+ * who once signed in: an admin's invite is never for them again) to enrol a new one, written to the same file as the
+ * setup link. For the person who runs Philobiblos's container (they hold the data folder anyway). Never for a kid.
  */
-export function createRecoveryLink(db: Db, cfg: Pick<Config, 'mode' | 'origin' | 'dataDir'>, handle: string): string {
+export function createRecoveryLink(db: Db, cfg: Pick<Config, 'mode' | 'origin' | 'dataDir'>, handle: string, o: { force?: boolean } = {}): { file: string; personId: string; name: string } {
   if (cfg.mode !== 'standalone') throw new Error('in homerslab mode, Homeward signs people in');
-  const p = db.select().from(t.person).where(eq(t.person.handle, handle)).get();
-  if (!p || p.role !== 'admin') throw new Error(`no admin with the handle ${handle}`);
+  const p = db.select().from(t.person).where(and(eq(t.person.handle, handle), eq(t.person.state, 'active'))).get();
+  if (!p || p.role === 'kid') throw new Error(`no admin or adult with the handle ${handle}`);
+  // For someone who lost every passkey: one who still has one adds another from their own device (gate round 2). With
+  // --force, when a passkey is listed but gone (a lost phone they cannot remove it from).
+  const has = db.select({ id: t.passkey.id }).from(t.passkey).where(eq(t.passkey.personId, p.id)).get();
+  if (has && !o.force) throw new Error(`${handle} still has a passkey: they add another from a device they sign in on (Settings, Passkeys). If it is lost, run recover ${handle} --force`);
   const { url } = createInvite(db, cfg, { kind: 'recovery', personId: p.id });
-  return writeLinkFile(cfg, url);
+  return { file: writeLinkFile(cfg, url), personId: p.id, name: p.name };
 }
 
 /**

@@ -152,20 +152,22 @@ const SYSTEM: System = {
 
 export function readSurroundings(sys: System = SYSTEM): Surroundings {
   const container = sys.exists('/.dockerenv') || sys.exists('/run/.containerenv');
-  let missing = null as string | null;
   try {
     const interfaces = sys.interfaces();
-    const file = (f: string) => {
-      try { return sys.read(f); } catch (e) {
-        if (!container) return '';
-        if ((e as { code?: string }).code === 'ENOENT') missing = f;
-        throw e;
-      }
-    };
-    return surroundingsFrom({ container, interfaces, route: file('/proc/net/route'), ipv6Route: file('/proc/net/ipv6_route') });
+    const route = (() => { try { return sys.read('/proc/net/route'); } catch (e) { if (!container) return ''; throw e; } })();
+    let ipv6Route = '';
+    let noIpv6 = false;
+    try { ipv6Route = sys.read('/proc/net/ipv6_route'); } catch (e) {
+      // ipv6.disable=1: the IPv4 hops are still read (gate round 2: they used to be dropped with the rest, so the edge
+      // check had nothing to compare with); IPv6 ones are unknown, so join links still fail closed.
+      if (container && (e as { code?: string }).code === 'ENOENT') noIpv6 = true;
+      else if (container) throw e;
+    }
+    const s = surroundingsFrom({ container, interfaces, route, ipv6Route });
+    return noIpv6 ? { ...s, known: false, unknown: 'no-ipv6-route' } : s;
   } catch {
     // In a container that does not say where it is, nothing counts as home.
-    return { container, known: !container, hops: [], onLink: [], ...(container ? { unknown: missing === '/proc/net/ipv6_route' ? 'no-ipv6-route' as const : 'unreadable' as const } : {}) };
+    return { container, known: !container, hops: [], onLink: [], ...(container ? { unknown: 'unreadable' as const } : {}) };
   }
 }
 
@@ -194,6 +196,24 @@ export function isHop(s: Surroundings, address: string | null | undefined): bool
   if (inRanges(LOOPBACK, a)) return true;
   if (!s.container) return false;
   return !s.known || s.hops.includes(a) || inRanges(s.onLink, a);
+}
+
+/**
+ * Under HomersLab: why PHILOBIBLOS_TRUSTED_PROXY cannot be the edge here, or null. Loopback, or (in a container) a default
+ * next hop, is not the edge: everything a port forwarder or the host's own NAT passes on arrives from it, so whoever
+ * reaches the published port would speak with the edge's voice. main.ts refuses to start with it.
+ */
+export function edgeHopProblem(s: Surroundings, proxy: Cidr[] | null): string | null {
+  if (!proxy || proxy.length !== 1) return null;
+  const a = proxy[0]!.network;
+  if (inRanges(LOOPBACK, a)) return `PHILOBIBLOS_TRUSTED_PROXY ${a} is loopback: under HomersLab it must be the edge's own address, never one every local connection has`;
+  if (s.container && s.hops.includes(a)) return `PHILOBIBLOS_TRUSTED_PROXY ${a} is this container's default gateway: under HomersLab it must be the edge's own address, never the gateway every forwarded connection comes from`;
+  // Surroundings that could not be read: nothing tells the edge from the gateway, so it is refused (gate round 2). With
+  // only IPv6's routes missing, an IPv4 edge was checked against the IPv4 hops above.
+  if (s.container && !s.known && !(s.unknown === 'no-ipv6-route' && proxy[0]!.family === 'ipv4')) {
+    return `PHILOBIBLOS_TRUSTED_PROXY ${a}: this container's networks and routes could not be read, so Philobiblos cannot tell the edge from its gateway`;
+  }
+  return null;
 }
 
 /** Why a range cannot be a home network here, or null: loopback, or (in a container) one of its networks or next hops. */

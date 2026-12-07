@@ -24,7 +24,7 @@ import { MediaUnavailable, runMediaJob, type MediaOutcome } from '../media/clien
 import type { Config, ImapSettings } from '../config';
 import { OAuthError } from './oauth';
 import { MAIL_LIMITS, addressParts, openVerified, type VerifiedMail } from './read';
-import { PARSERS, classify, mailRules, parseInvoice, parseMarkup, parseQuote, parseShop, type MailRules, type Parsed } from './parse';
+import { PARSERS, classify, mailRules, parseInvoice, parseMarkup, parseQuote, parseShop, senderMay, type MailRules, type Parsed } from './parse';
 import { enabledConnectors, shopMail } from '../connectors/enabled';
 import type { Registry } from '../connectors/load';
 import type { ShopMail } from './verify';
@@ -54,7 +54,7 @@ export interface MailDeps {
 
 const hash = (b: Buffer | string) => createHash('sha256').update(b).digest('hex');
 
-export type MailJobConfig = Pick<Config, 'arcSealers' | 'mailRecipients' | 'sealingKey' | 'locale'> & { imap: ImapSettings | null; workDir?: string | null; connectors: Registry };
+export type MailJobConfig = Pick<Config, 'arcSealers' | 'mailRecipients' | 'sealingKey' | 'locale'> & { imap: ImapSettings | null; workDir?: string | null; connectors: Registry; egress?: boolean };
 
 /** The kind and fields of a verified mail; an invoice's PDFs through the media worker (null: not now, try later). */
 async function parse(m: VerifiedMail, address: string[], pdfText: (pdf: Uint8Array) => Promise<MediaOutcome>, r: MailRules): Promise<Parsed | null> {
@@ -64,7 +64,13 @@ async function parse(m: VerifiedMail, address: string[], pdfText: (pdf: Uint8Arr
     case 'quote_or_confirm': return parseQuote(m.text, address, r);
     case 'online_order': case 'click_collect': return parseShop(k.kind, k.number, m.text, address, r);
     // A mail none of the connector's layouts knows: its schema.org markup, if the connector's counts (parse.ts parseMarkup).
-    case 'other': return parseMarkup(m.markup, address, r) ?? { kind: 'other', parser: PARSERS.classify };
+    // Markup counts as an order or an invoice only from that kind's senders, when the connector names them.
+    case 'other': {
+      const ld = parseMarkup(m.markup, address, r);
+      const kind = ld?.kind === 'unknown_layout' ? ld.expected : ld?.kind;
+      if (ld && (kind === 'online_order' || kind === 'click_collect' || kind === 'invoice') && !senderMay(r, kind, m.auth.from)) return { kind: 'other', parser: PARSERS.classify };
+      return ld ?? { kind: 'other', parser: PARSERS.classify };
+    }
     case 'number_unreadable': return { kind: 'unknown_layout', parser: PARSERS.classify, expected: k.expected, reason: 'its order or invoice number is not 4 to 11 digits' };
     case 'invoice': {
       if (!m.pdfs.length) return { kind: 'unknown_layout', parser: PARSERS.invoice, expected: 'invoice', reason: 'no PDF' };
@@ -89,6 +95,8 @@ async function parse(m: VerifiedMail, address: string[], pdfText: (pdf: Uint8Arr
 
 export async function refreshMail(db: Db, cfg: MailJobConfig, deps: MailDeps = {}): Promise<Outcome> {
   if (!cfg.imap) return { status: 'blocked', detail: 'no mailbox is set up (PHILOBIBLOS_IMAP_HOST, PHILOBIBLOS_IMAP_USER, and PHILOBIBLOS_IMAP_PASSWORD or PHILOBIBLOS_IMAP_AUTH=xoauth2)' };
+  // PHILOBIBLOS_EGRESS=off: nothing leaves, so the mailbox is not reached (nor DKIM's DNS, which only a read mail asks).
+  if (cfg.egress === false) return { status: 'blocked', detail: 'outgoing connections are off (PHILOBIBLOS_EGRESS=off): the mailbox is not read' };
   const now = deps.now ?? (() => new Date());
   // Only the bookshops an admin enabled, as their files are now: their mail domains are the only senders that count.
   const enabled = enabledConnectors(db, cfg.connectors).filter((e) => e.connector.mail);
@@ -123,7 +131,7 @@ export async function refreshMail(db: Db, cfg: MailJobConfig, deps: MailDeps = {
   }
   const folder = cfg.imap.folder;
   let verified = 0, notVerified = 0, already = 0;
-  const pdfText = deps.pdfText ?? ((pdf: Uint8Array) => runMediaJob(cfg.workDir ?? null, 'pdf.text', pdf));
+  const pdfText = deps.pdfText ?? ((pdf: Uint8Array) => runMediaJob(cfg.workDir ?? null, 'pdf.text', pdf, { owner: 'mail' }));
   const done = new Set<string>();
   const row = (key: string, v: { kind: string; parsedJson: string | null; authJson: string; accepted: number; parserVersion?: string }, tx: Pick<Db, 'insert'> = db) => {
     const w = { parserVersion: PARSER_VERSION, seenAt: now().toISOString(), ...v };

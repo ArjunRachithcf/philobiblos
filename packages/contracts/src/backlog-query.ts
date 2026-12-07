@@ -117,6 +117,8 @@ function oneOf<T extends string>(values: readonly T[], v: string): T | undefined
   return (values as readonly string[]).includes(v) ? (v as T) : undefined;
 }
 
+const INVISIBLE = /[\p{Cc}\p{Default_Ignorable_Code_Point}\u2028\u2029]/u;
+
 export function parseQuery(query: string): ParsedQuery {
   const terms: Term[] = [];
   const errors: string[] = [];
@@ -126,6 +128,9 @@ export function parseQuery(query: string): ParsedQuery {
   for (const t of tokenize(query)) {
     if (t.unterminated) errors.push(`missing closing quote in ${t.raw}`);
     if (t.raw === '-') continue;
+    // A term with an invisible character matches nothing anyone can see, and only tells apart what looks the same
+    // (gate round 4): refused, never searched for.
+    if (INVISIBLE.test(t.raw)) { errors.push('a term with an invisible or control character is ignored'); continue; }
     const negated = t.negated;
 
     if (t.key === null) {

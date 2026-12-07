@@ -30,7 +30,7 @@ function waiter(db: Db, id: string, o: { externalId?: string; ceiling?: 'admin' 
   db.insert(t.person).values({ id, name: `Someone ${id}`, role: 'adult', state: 'waiting', arrivedAt: new Date().toISOString(), externalId: o.externalId ?? null, ceiling: o.ceiling ?? null }).run();
 }
 /** A session signed in `minutes` ago. */
-const sessionAgo = (db: Db, personId: string, minutes: number) => `philobiblos_session=${createSession(db, personId, null, new Date(Date.now() - minutes * 60_000)).token}`;
+const sessionAgo = (db: Db, personId: string, minutes: number) => `__Host-philobiblos_session=${createSession(db, personId, null, new Date(Date.now() - minutes * 60_000)).token}`;
 
 let open: BuiltApp[] = [];
 async function app(cfg = standalone(), db = household(), push: Egress = nowherePush) {

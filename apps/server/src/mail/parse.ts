@@ -53,6 +53,9 @@ export type Kind = { kind: 'quote_or_confirm' } | { kind: 'online_order' | 'clic
 /** A connector's words as the parsers use them, compiled once (connectors/text.ts: literals in fixed, linear shapes). */
 export interface MailRules {
   quoteSenders: string[];
+  /** When named (`mail.shop.senders`, `mail.invoice.senders`): the only addresses its orders, or invoices, come from. */
+  shopSenders: string[];
+  invoiceSenders: string[];
   subjects: ['online_order' | 'click_collect' | 'invoice', (subject: string) => string | null][];
   amount: (s: string) => number | null;
   /** The first amount in a line has a thousandth, which is not kept (`BELOW_HUNDREDTHS`). */
@@ -94,6 +97,8 @@ export function mailRules(c: Connector): MailRules {
   const read = amountReader(c.money, digits);
   const r: MailRules = {
     quoteSenders: q?.senders ?? [],
+    shopSenders: (m.shop?.senders ?? []).map((x) => x.toLowerCase()),
+    invoiceSenders: (m.invoice?.senders ?? []).map((x) => x.toLowerCase()),
     subjects: [
       ...(m.shop?.online_order_subjects ?? []).map((t) => ['online_order', subjectMatcher(t)] as const),
       ...(m.shop?.click_collect_subjects ?? []).map((t) => ['click_collect', subjectMatcher(t)] as const),
@@ -133,8 +138,16 @@ export function mailRules(c: Connector): MailRules {
   return r;
 }
 
+/** Whether `from` may send a mail of this kind: any of the shop's addresses, unless the connector names its senders. */
+export function senderMay(r: Pick<MailRules, 'shopSenders' | 'invoiceSenders'>, kind: 'online_order' | 'click_collect' | 'invoice', from: string): boolean {
+  const named = kind === 'invoice' ? r.invoiceSenders : r.shopSenders;
+  return !named.length || named.includes(from.toLowerCase());
+}
+
 export function classify(r: MailRules, from: string, subject: string | null): Kind {
   for (const [kind, match] of r.subjects) {
+    // A subject of a kind whose senders the connector names counts only from one of them.
+    if (!senderMay(r, kind, from)) continue;
     const n = match(subject ?? '');
     if (n != null) return /^\d{4,11}$/.test(n) ? { kind, number: n } : { kind: 'number_unreadable', expected: kind };
   }

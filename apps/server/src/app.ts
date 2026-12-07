@@ -1,4 +1,5 @@
 // The Fastify app: /api (contracts/openapi.yaml) and, when built, the web app's static files.
+import { BODY_DEADLINE_MS, BODY_TIMERS, SOCKET_IDLE_MS, SPARED } from './net/body-deadline';
 import { existsSync } from 'node:fs';
 import Fastify, { type FastifyInstance } from 'fastify';
 import fastifyCookie from '@fastify/cookie';
@@ -20,6 +21,7 @@ import { libraryRoutes } from './routes/library';
 import { peopleRoutes } from './routes/people';
 import { joinRoutes } from './routes/join';
 import { readSurroundings, type Surroundings } from './net/networks';
+import { clientKey } from './net/proxy';
 import { lapseWaiting } from './household/waiting';
 import { codeMail, pruneCodes } from './household/join-code';
 import { stubRoutes } from './routes/stubs';
@@ -34,7 +36,7 @@ import { SHARE_BYTES, SHARE_UPLOADS, ShareProcessor } from './shares/shares';
 import type { runMediaJob } from './media/client';
 import { AiJobs, type AiJobOptions } from './ai/jobs';
 import { pushRoutes } from './routes/push';
-import { joinNotifier, pushClient } from './push/push';
+import { joinNotifier, peopleNotifier, pushClient } from './push/push';
 import { initHousehold } from './jobs/schedule';
 import { initCurrency } from './household/money';
 import { loadConnectors, type Registry } from './connectors/load';
@@ -59,7 +61,10 @@ export interface BuiltApp {
   imports: ImportLookups;
 }
 
-export interface AppOptions { connectors?: Registry; ai?: AiJobOptions; push?: Egress; logger?: boolean; shareLimits?: Partial<typeof SHARE_LIMITS>; webauthn?: WebAuthn; jobs?: Partial<JobDeps>; media?: typeof runMediaJob; shareRetryMs?: number;
+
+export { BODY_DEADLINE_MS, SOCKET_IDLE_MS } from './net/body-deadline';
+
+export interface AppOptions { bodyDeadlineMs?: number; socketIdleMs?: number; connectors?: Registry; ai?: AiJobOptions; push?: Egress; logger?: boolean; shareLimits?: Partial<typeof SHARE_LIMITS>; webauthn?: WebAuthn; jobs?: Partial<JobDeps>; media?: typeof runMediaJob; shareRetryMs?: number;
   /** Tests only: the book client's lookup (so nothing is looked up for real). */
   egress?: Pick<EgressOptions, 'resolve'>;
   /** Tests only: the mailbox's OAuth token client (their own provider) and clock. */
@@ -94,6 +99,30 @@ export async function buildApp(cfg: Config, db: Db, opts: AppOptions = {}): Prom
     // second), plus a margin: Node checks this only every 30 s. Fastify has no per-route form of it; every other route's
     // body is at most 1 MB.
     requestTimeout: SHARE_UPLOADS.deadlineMs + 60_000,
+    // Nothing read or written for SOCKET_IDLE_MS: the socket is destroyed (round 4: a reader that stops reading).
+    connectionTimeout: opts.socketIdleMs ?? SOCKET_IDLE_MS,
+  });
+  // A request's body must have arrived within BODY_DEADLINE_MS (gate round 2: a body sent a byte at a time held a
+  // connection for the six minutes requestTimeout allows, and enough of them held the server). The timer runs until the
+  // request has ended, whatever was answered meanwhile, and a reply sent before the body ended closes the connection
+  // (round 3: an early 401 cleared it). A share's upload is spared it only once its token or session passed
+  // (bodyDeadlineSpared, routes/inbox.ts): its own deadline and idle limit then hold (shares.ts SHARE_UPLOADS).
+  const bodyDeadline = opts.bodyDeadlineMs ?? BODY_DEADLINE_MS;
+  app.addHook('onRequest', (req, _reply, done) => {
+    if (req.raw.complete) { done(); return; }
+    const timer = setTimeout(() => { if (!req.raw.complete) req.raw.socket.destroy(); }, bodyDeadline);
+    timer.unref();
+    BODY_TIMERS.set(req.raw, timer);
+    req.raw.once('end', () => clearTimeout(timer));
+    req.raw.once('close', () => clearTimeout(timer));
+    done();
+  });
+  app.addHook('onSend', async (req, reply) => {
+    if (!req.raw.complete && !SPARED.has(req.raw)) void reply.header('connection', 'close');
+  });
+  app.addHook('onResponse', async (req) => {
+    // Answered, the body still coming: nothing more is read from this connection.
+    if (!req.raw.complete && !SPARED.has(req.raw)) req.raw.socket.destroy();
   });
   // Every response: no framing, no sniffing, no referrer, scripts and styles from Philobiblos only, nothing from the network
   // on page render (ADR 0003, ADR 0009).
@@ -110,7 +139,9 @@ export async function buildApp(cfg: Config, db: Db, opts: AppOptions = {}): Prom
   });
   await app.register(fastifyMultipart, { limits: { ...SHARE_LIMITS, ...opts.shareLimits } });
   await app.register(fastifyCookie);
-  await app.register(fastifyRateLimit, { global: false });
+  // Per client (net/proxy.ts clientKey: the forwarded address only from PHILOBIBLOS_TRUSTED_PROXY, an IPv6 address by its
+  // /64), never Fastify's req.ip: each address its own budget, and a forged X-Forwarded-For from anywhere else is ignored.
+  await app.register(fastifyRateLimit, { global: false, keyGenerator: (req) => clientKey(cfg.trustedProxy, req.socket.remoteAddress, req.headers['x-forwarded-for']) });
   const webauthn = opts.webauthn ?? simpleWebAuthn(cfg);
   // The one HTTP client (ADR 0009) for the book jobs: the manifest's hosts, and the price hosts of the bookshop
   // connectors enabled at the moment of each request (none otherwise). The AI's calls have their own clients, one
@@ -149,7 +180,7 @@ export async function buildApp(cfg: Config, db: Db, opts: AppOptions = {}): Prom
     const joined = joinNotifier(db, cfg, push);
     api.addHook('onRequest', authHook(cfg, db, { joined }));
     await authRoutes(api, cfg, db, webauthn, challenges, joined);
-    await peopleRoutes(api, cfg, db);
+    await peopleRoutes(api, cfg, db, peopleNotifier(db, cfg, push));
     await joinRoutes(api, cfg, db, webauthn, challenges, { joined, floorMs: opts.joinFloorMs, surroundings: opts.surroundings ?? readSurroundings(), linkKeys: opts.joinLinkKeys, mail: codeMail(cfg, opts.sendCode) });
     await libraryRoutes(api, cfg, db, connectors);
     await backlogRoutes(api, cfg, db);

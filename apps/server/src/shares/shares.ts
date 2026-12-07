@@ -107,6 +107,10 @@ function cleanUrl(v: string | null): string | null {
 
 const staging = (dataDir: string, id: string) => join(dataDir, 'incoming', id);
 const kept = (dataDir: string, id: string) => join(dataDir, 'shares', id);
+/** A removed share's kept files (household/people.ts removePerson): gone with it. */
+export function removeShareFiles(dataDir: string, ids: readonly string[]): void {
+  for (const id of ids) if (/^[0-9A-Z]{26}$/.test(id)) { rmSync(kept(dataDir, id), { recursive: true, force: true }); rmSync(staging(dataDir, id), { recursive: true, force: true }); }
+}
 
 /**
  * Reads a multipart share (fields url, text, title, note; files `media`) within the upload limits, stages its files
@@ -261,6 +265,12 @@ export class ShareProcessor {
    * deleted once they are an hour old: an upload in progress is younger.
    */
   private sweep(now: Date, waiting: Set<string>) {
+    // Kept files of a share that is no longer there (removed while it was read, before round 2 fixed that): gone.
+    let keptNames: string[] = [];
+    try { keptNames = readdirSync(join(this.o.dataDir, 'shares')); } catch { /* none yet */ }
+    for (const n of keptNames) {
+      if (/^[0-9A-Z]{26}$/.test(n) && !this.db.select({ id: t.share.id }).from(t.share).where(eq(t.share.id, n)).get()) removeShareFiles(this.o.dataDir, [n]);
+    }
     const root = join(this.o.dataDir, 'incoming');
     let names: string[];
     try { names = readdirSync(root); } catch { return; }
@@ -293,13 +303,19 @@ export class ShareProcessor {
       if (!lstatSync(path).isFile()) { rmSync(path, { force: true }); refused++; continue; }
       let r;
       const bytes = readFileSync(path);
-      try { r = await media(this.o.workDir, videoContainer(bytes) ? 'video.frames' : 'image.reencode', bytes); } catch (e) {
+      try { r = await media(this.o.workDir, videoContainer(bytes) ? 'video.frames' : 'image.reencode', bytes, { owner: s.personId }); } catch (e) {
         if (e instanceof MediaUnavailable) return 'unavailable';
         throw e;
       }
       // Busy (the queue is full): left staged for the next run.
       if (!r.ok && r.error === 'busy') return 'unavailable';
       const out = kept(this.o.dataDir, s.id);
+      // Removed while the worker read it (its person removed, say): nothing of it is written (gate round 2). The writes
+      // below are synchronous, so nothing can remove it between this check and them.
+      if (!this.db.select({ id: t.share.id }).from(t.share).where(eq(t.share.id, s.id)).get()) {
+        removeShareFiles(this.o.dataDir, [s.id]);
+        return 'done';
+      }
       if (r.ok && r.kind === 'image.reencode' && r.image) {
         mkdirSync(out, { recursive: true, mode: 0o750 });
         const name = f.replace('.bin', '.jpg');

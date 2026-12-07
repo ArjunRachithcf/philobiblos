@@ -9,7 +9,7 @@ import { buildApp, type BuiltApp } from '../src/app';
 import { createInvite, createRecoveryLink, ensureSetupLink, findInvite, openRecovery, SETUP_FILE, useInvite } from '../src/auth/invites';
 import { hashToken } from '../src/auth/tokens';
 import { removePerson } from '../src/household/people';
-import { FRESH_MINUTES, IDLE_DAYS, createSession, sessionPerson } from '../src/auth/sessions';
+import { FRESH_MINUTES, IDLE_DAYS, SESSION_COOKIE, createSession, sessionPerson } from '../src/auth/sessions';
 import { Challenges } from '../src/auth/webauthn';
 import { loadConfig, type Config } from '../src/config';
 import { openDb, type Db } from '../src/db/open';
@@ -38,8 +38,8 @@ async function enrol(token: string, name?: string, credId = 'cred-1') {
   return post('/api/auth/enrol/verify', { challengeId, response: { id: credId, challenge: options.challenge }, label: 'Laptop' });
 }
 const cookieOf = (res: { cookies: { name: string; value: string }[] }) => {
-  const c = res.cookies.find((x) => x.name === 'philobiblos_session');
-  return c ? `philobiblos_session=${c.value}` : '';
+  const c = res.cookies.find((x) => x.name === SESSION_COOKIE);
+  return c ? `${SESSION_COOKIE}=${c.value}` : '';
 };
 const setupToken = () => readFileSync(join(cfg.dataDir, SETUP_FILE), 'utf8').trim().split('#')[1]!;
 
@@ -54,7 +54,7 @@ describe('first admin', () => {
     const res = await enrol(token, 'Alex');
     expect(res.statusCode, res.body).toBe(200);
     expect(res.json()).toMatchObject({ signedIn: true, person: { name: 'Alex', role: 'admin', signsIn: true } });
-    const raw = res.cookies.find((c) => c.name === 'philobiblos_session')!;
+    const raw = res.cookies.find((c) => c.name === SESSION_COOKIE)!;
     expect(raw).toMatchObject({ httpOnly: true, secure: true, sameSite: 'Strict', path: '/' });
     expect(existsSync(file)).toBe(false);
     expect((await app.inject({ url: '/api/auth/session', headers: { cookie: cookieOf(res) } })).json()).toMatchObject({ setupNeeded: false, signedIn: true });
@@ -136,7 +136,7 @@ describe('invites and the household', () => {
   it('an admin invites an adult, who enrols their own passkey; kids cannot be invited', async () => {
     const hh = household();
     const a = await buildApp(cfg, hh, { webauthn: fakeWebAuthn() });
-    const cookie = `philobiblos_session=${createSession(hh, 'p_alex').token}`;
+    const cookie = `__Host-philobiblos_session=${createSession(hh, 'p_alex').token}`;
     const inv = await a.app.inject({ method: 'POST', url: '/api/people/p_sam/invites', headers: { ...H, cookie } });
     expect(inv.statusCode).toBe(201);
     const token = inv.json().url.split('#')[1];
@@ -152,12 +152,12 @@ describe('invites and the household', () => {
   it('the last admin stays; nobody removes themselves; a kid loses passkeys and sessions', async () => {
     const hh = household();
     const a = await buildApp(cfg, hh, { webauthn: fakeWebAuthn() });
-    const cookie = `philobiblos_session=${createSession(hh, 'p_alex').token}`;
+    const cookie = `__Host-philobiblos_session=${createSession(hh, 'p_alex').token}`;
     const h = { ...H, cookie };
     expect((await a.app.inject({ method: 'PATCH', url: '/api/people/p_alex', headers: h, payload: { role: 'adult' } })).statusCode).toBe(409);
     expect((await a.app.inject({ method: 'DELETE', url: '/api/people/p_alex', headers: h })).statusCode).toBe(409);
     hh.insert(t.passkey).values({ id: 'cred-sam', personId: 'p_sam', publicKey: Buffer.from([1]), label: 'x', createdAt: new Date().toISOString() }).run();
-    const sam = `philobiblos_session=${createSession(hh, 'p_sam').token}`;
+    const sam = `__Host-philobiblos_session=${createSession(hh, 'p_sam').token}`;
     expect((await a.app.inject({ method: 'PATCH', url: '/api/people/p_sam', headers: h, payload: { role: 'kid', birthYear: 2019 } })).json()).toMatchObject({ role: 'kid', birthYear: 2019, signsIn: false });
     expect((await a.app.inject({ url: '/api/me', headers: { cookie: sam } })).statusCode).toBe(401);
     expect((await a.app.inject({ method: 'POST', url: '/api/people', headers: h, payload: { name: 'Pat', role: 'adult', handle: 'alex' } })).statusCode).toBe(409);
@@ -170,7 +170,7 @@ describe('invites and the household', () => {
   it('your last passkey stays', async () => {
     const hh = household();
     const a = await buildApp(cfg, hh, { webauthn: fakeWebAuthn() });
-    const h = { ...H, cookie: `philobiblos_session=${createSession(hh, 'p_alex').token}` };
+    const h = { ...H, cookie: `__Host-philobiblos_session=${createSession(hh, 'p_alex').token}` };
     expect((await a.app.inject({ method: 'DELETE', url: '/api/me/passkeys/pk1', headers: h })).statusCode).toBe(204);
     expect((await a.app.inject({ method: 'DELETE', url: '/api/me/passkeys/pk2', headers: h })).statusCode).toBe(409);
     expect((await a.app.inject({ method: 'DELETE', url: '/api/me/passkeys/nope', headers: h })).statusCode).toBe(404);
@@ -215,7 +215,7 @@ describe('sessions, invites and challenges expire', () => {
         const { challengeId, options } = o.json();
         const v = await a.inject({ method: 'POST', url: '/api/auth/enrol/verify', payload: { challengeId, response: { id: `cred-late-${kind}`, challenge: options.challenge } }, headers: H });
         expect([v.statusCode, v.json()], kind).toEqual([401, { error: 'this link is unknown, used or expired' }]);
-        expect(v.cookies.find((c) => c.name === 'philobiblos_session'), kind).toBeUndefined();
+        expect(v.cookies.find((c) => c.name === SESSION_COOKIE), kind).toBeUndefined();
         expect(hh.select().from(t.passkey).where(eq(t.passkey.id, `cred-late-${kind}`)).all(), kind).toEqual([]);
         expect(hh.select().from(t.invite).where(eq(t.invite.tokenHash, hashToken(token))).get()!.usedAt, kind).toBeNull();
       }
@@ -258,7 +258,7 @@ describe('passkeys after the first (review round 1)', () => {
   }
   const stale = (personId: string) => {
     const old = new Date(Date.now() - (FRESH_MINUTES + 1) * 60_000);
-    return `philobiblos_session=${createSession(hh, personId, null, old).token}`;
+    return `__Host-philobiblos_session=${createSession(hh, personId, null, old).token}`;
   };
 
   it('you add a passkey on another device with your own link; it needs a fresh sign-in', async () => {
@@ -288,9 +288,9 @@ describe('passkeys after the first (review round 1)', () => {
   });
 
   it('removing a passkey ends the sessions it signed in; sign out everywhere ends all', async () => {
-    const viaPk1 = `philobiblos_session=${createSession(hh, 'p_alex', 'pk1').token}`;
-    const viaPk2 = `philobiblos_session=${createSession(hh, 'p_alex', 'pk2').token}`;
-    const other = `philobiblos_session=${createSession(hh, 'p_alex', 'pk2').token}`;
+    const viaPk1 = `__Host-philobiblos_session=${createSession(hh, 'p_alex', 'pk1').token}`;
+    const viaPk2 = `__Host-philobiblos_session=${createSession(hh, 'p_alex', 'pk2').token}`;
+    const other = `__Host-philobiblos_session=${createSession(hh, 'p_alex', 'pk2').token}`;
     expect((await call('DELETE', '/api/me/passkeys/pk1', viaPk2)).statusCode).toBe(204);
     expect((await call('GET', '/api/me', viaPk1)).statusCode).toBe(401);
     expect((await call('GET', '/api/me', other)).statusCode).toBe(200);
@@ -369,8 +369,12 @@ describe('recovery and the link file', () => {
   it('philobiblos recover writes a one-time link for an admin, removed once used; the file survives a restart meanwhile', async () => {
     const hh = household();
     const a = (await buildApp(cfg, hh, { webauthn: fakeWebAuthn() })).app;
-    expect(() => createRecoveryLink(hh, cfg, 'partner')).toThrow(/no admin/);
-    const file = createRecoveryLink(hh, cfg, 'alex');
+    // Never for a kid, or a handle nobody has; an adult who lost their passkeys gets one too (an admin's invite never again).
+    expect(() => createRecoveryLink(hh, cfg, 'kid1')).toThrow(/no admin or adult/);
+    expect(() => createRecoveryLink(hh, cfg, 'nobody')).toThrow(/no admin or adult/);
+    // Alex still has a passkey: refused unless it is lost (--force), as the command says (gate round 2).
+    expect(() => createRecoveryLink(hh, cfg, 'alex')).toThrow(/still has a passkey/);
+    const { file } = createRecoveryLink(hh, cfg, 'alex', { force: true });
     expect(statSync(file).mode & 0o777).toBe(0o600);
     expect(readFileSync(file, 'utf8')).toMatch(new RegExp(`^${ORIGIN}/enrol#[A-Za-z0-9_-]{43}\\n$`));
     expect(ensureSetupLink(hh, cfg)).toBeNull();
@@ -398,25 +402,42 @@ describe('recovery and the link file', () => {
 // philobiblos#30: the cookie was shelf_session before the rename. Read until 0.2.0 so the upgrade signs nobody out,
 // checked exactly as the new one is, and moved to the new name the first time it comes.
 describe('the session cookie\'s old name (until 0.2.0)', () => {
+  /** Every session there is now made before the cutover, as migration 0034 marks those that existed at the upgrade. */
+  const preCutover = (hh: ReturnType<typeof household>) => hh.update(t.session).set({ legacyCookie: 1 }).run();
   const setCookie = (res: { headers: Record<string, unknown> }) => ([] as string[]).concat((res.headers['set-cookie'] as string | string[] | undefined) ?? []);
 
   it('an old cookie still signs in, and comes back as the new one with the same token and the old one cleared', async () => {
     const hh = household();
     const a = await buildApp(cfg, hh, { webauthn: fakeWebAuthn() });
     const { token, expiresAt } = createSession(hh, 'p_alex', null, new Date(Date.now() - 2 * 86_400_000));
+    preCutover(hh);
     const res = await a.app.inject({ url: '/api/me', headers: { cookie: `shelf_session=${token}` } });
     expect(res.statusCode, res.body).toBe(200);
     expect(res.json()).toMatchObject({ person: { id: 'p_alex' } });
-    const moved = res.cookies.find((c) => c.name === 'philobiblos_session')!;
+    const moved = res.cookies.find((c) => c.name === SESSION_COOKIE)!;
     expect(moved).toMatchObject({ value: token, httpOnly: true, secure: true, sameSite: 'Strict', path: '/' });
     // what is left of the session, never a new 30 days
     expect(moved.maxAge).toBeLessThanOrEqual(Math.ceil((expiresAt.getTime() - Date.now()) / 1000));
     expect(moved.maxAge).toBeGreaterThan(27 * 86_400);
     expect(setCookie(res).some((c) => /^shelf_session=;/.test(c) && /Max-Age=0|Expires=Thu, 01 Jan 1970/i.test(c))).toBe(true);
     // /auth/session (the page's first call) moves it as well
+    // Moved once, never again under an old name (gate round 2): the new cookie is the one now.
     const s = await a.app.inject({ url: '/api/auth/session', headers: { cookie: `shelf_session=${token}` } });
-    expect(s.json()).toMatchObject({ signedIn: true, person: { id: 'p_alex' } });
-    expect(s.cookies.find((c) => c.name === 'philobiblos_session')?.value).toBe(token);
+    expect(s.json()).toMatchObject({ signedIn: false });
+    expect((await a.app.inject({ url: '/api/auth/session', headers: { cookie: `${SESSION_COOKIE}=${token}` } })).json()).toMatchObject({ signedIn: true, person: { id: 'p_alex' } });
+    await a.app.close();
+  });
+
+  it('gate round 2: a session made after the cutover never comes under an old name (one planted there signs no one in)', async () => {
+    const hh = household();
+    const a = await buildApp(cfg, hh, { webauthn: fakeWebAuthn() });
+    const { token } = createSession(hh, 'p_alex');
+    for (const name of ['philobiblos_session', 'shelf_session']) {
+      const res = await a.app.inject({ url: '/api/me', headers: { cookie: `${name}=${token}` } });
+      expect(res.statusCode).toBe(401);
+      expect(res.cookies.find((c) => c.name === SESSION_COOKIE)).toBeUndefined();
+    }
+    expect((await a.app.inject({ url: '/api/me', headers: { cookie: `${SESSION_COOKIE}=${token}` } })).statusCode).toBe(200);
     await a.app.close();
   });
 
@@ -425,7 +446,7 @@ describe('the session cookie\'s old name (until 0.2.0)', () => {
     const a = await buildApp(cfg, hh, { webauthn: fakeWebAuthn() });
     const res = await a.app.inject({ url: '/api/me', headers: { cookie: `shelf_session=${'A'.repeat(43)}` } });
     expect(res.statusCode).toBe(401);
-    expect(res.cookies.find((c) => c.name === 'philobiblos_session')).toBeUndefined();
+    expect(res.cookies.find((c) => c.name === SESSION_COOKIE)).toBeUndefined();
     expect(setCookie(res).some((c) => /^shelf_session=;/.test(c))).toBe(true);
     await a.app.close();
   });
@@ -434,26 +455,41 @@ describe('the session cookie\'s old name (until 0.2.0)', () => {
     const hh = household();
     const a = await buildApp(cfg, hh, { webauthn: fakeWebAuthn() });
     const alex = createSession(hh, 'p_alex').token, sam = createSession(hh, 'p_sam').token;
-    const res = await a.app.inject({ url: '/api/me', headers: { cookie: `shelf_session=${alex}; philobiblos_session=${sam}` } });
+    const res = await a.app.inject({ url: '/api/me', headers: { cookie: `shelf_session=${alex}; ${SESSION_COOKIE}=${sam}` } });
     expect(res.json()).toMatchObject({ person: { id: 'p_sam' } });
     // the old one is cleared even so, and its session is not touched by being read
     expect(setCookie(res).some((c) => /^shelf_session=;/.test(c))).toBe(true);
-    expect(res.cookies.find((c) => c.name === 'philobiblos_session')).toBeUndefined();
+    expect(res.cookies.find((c) => c.name === SESSION_COOKIE)).toBeUndefined();
     // a dead new cookie does not fall back to a live old one
-    const dead = await a.app.inject({ url: '/api/me', headers: { cookie: `shelf_session=${alex}; philobiblos_session=${'B'.repeat(43)}` } });
+    const dead = await a.app.inject({ url: '/api/me', headers: { cookie: `shelf_session=${alex}; ${SESSION_COOKIE}=${'B'.repeat(43)}` } });
     expect(dead.statusCode).toBe(401);
     await a.app.close();
   });
 
-  it('signing out with an old cookie ends its session and clears both names', async () => {
+  it('gate: the cookie is __Host- now; philobiblos_session (its name until then) moves to it like shelf_session, the newest name read', async () => {
+    const hh = household();
+    const a = await buildApp(cfg, hh, { webauthn: fakeWebAuthn() });
+    const alex = createSession(hh, 'p_alex').token, sam = createSession(hh, 'p_sam').token;
+    preCutover(hh);
+    const res = await a.app.inject({ url: '/api/me', headers: { cookie: `shelf_session=${alex}; philobiblos_session=${sam}` } });
+    expect(res.json()).toMatchObject({ person: { id: 'p_sam' } });
+    expect(res.cookies.find((c) => c.name === SESSION_COOKIE)).toMatchObject({ value: sam, secure: true, path: '/', httpOnly: true, sameSite: 'Strict' });
+    expect(res.cookies.find((c) => c.name === SESSION_COOKIE)?.domain).toBeUndefined();
+    expect(setCookie(res).some((c) => /^philobiblos_session=;/.test(c))).toBe(true);
+    expect(setCookie(res).some((c) => /^shelf_session=;/.test(c))).toBe(true);
+    await a.app.close();
+  });
+
+  it('signing out with an old cookie ends its session and clears every name', async () => {
     const hh = household();
     const a = await buildApp(cfg, hh, { webauthn: fakeWebAuthn() });
     const { token } = createSession(hh, 'p_alex');
+    preCutover(hh);
     const out = await a.app.inject({ method: 'POST', url: '/api/auth/sign-out', headers: { ...H, cookie: `shelf_session=${token}` } });
     expect(out.statusCode).toBe(204);
     expect(sessionPerson(hh, token)).toBeNull();
     const cleared = setCookie(out).map((c) => c.split('=')[0]);
-    expect(cleared).toEqual(expect.arrayContaining(['philobiblos_session', 'shelf_session']));
+    expect(cleared).toEqual(expect.arrayContaining([SESSION_COOKIE, 'philobiblos_session', 'shelf_session']));
     expect((await a.app.inject({ url: '/api/me', headers: { cookie: `shelf_session=${token}` } })).statusCode).toBe(401);
     await a.app.close();
   });

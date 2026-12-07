@@ -4,14 +4,16 @@
 // - in/ is the server's: it drops a job there (its input, then its description, each written to a fresh name and
 //   renamed, so the worker never sees half a file). The worker only reads it: in docker-compose.yml it is mounted
 //   read-only into the worker, which runs as another user.
-// - out/ is the worker's: a claim, a result and an output file per job, and its heartbeat. The worker cannot replace
+// - out/ is the worker's: a claim, a result, an output file and a done marker per job, and its heartbeat, written by
+//   the worker's main process only (a job's child gets its input as a descriptor and answers over IPC), the done marker
+//   last, once the child is reaped, and the server waits for it. The worker cannot replace
 //   out/ itself (its parent is not the worker's), and the server opens every file in it without following links or
 //   blocking (O_NOFOLLOW | O_NONBLOCK), takes regular files only and reads no more than a cap; the result is then
 //   checked field by field against the job's id and kind.
 //
 // No code, no paths from outside and no network cross the folder: kinds are a fixed list, and names are the job id
 // the server made. Pure: node:fs and node:path only, so both sides import it.
-import { chmodSync, closeSync, constants, fstatSync, lstatSync, mkdirSync, openSync, readSync, renameSync, writeSync } from 'node:fs';
+import { chmodSync, closeSync, constants, fchmodSync, fstatSync, lstatSync, mkdirSync, openSync, readSync, renameSync, writeSync } from 'node:fs';
 import { join } from 'node:path';
 
 export const MEDIA_KINDS = ['image.reencode', 'pdf.text', 'video.frames'] as const;
@@ -59,6 +61,16 @@ export const jobTimeoutMs = (kind?: string) => (kind === 'video.frames' ? MEDIA_
 /** How long the server waits for a result; the worker skips a job older than this (nobody waits for it any more). */
 export const serverWaitMs = (kind?: string) => jobTimeoutMs(kind) + 10_000;
 export const SERVER_WAIT_MS = serverWaitMs();
+/**
+ * What the server adds to a job's time limit, from when it wrote the job, before another owner's job may follow it
+ * (apps/server/src/media/client.ts): the child must be gone by then.
+ */
+export const HOLD_MARGIN_MS = 5_000;
+/**
+ * The worker starts no job written longer ago than this (gate round 4): a job started later (a worker that was
+ * restarting, or busy) would run past the server's hold and meet the next owner's input. It answers `timeout` instead.
+ */
+export const JOB_START_MAX_AGE_MS = HOLD_MARGIN_MS - 1_000;
 
 /** The limits a caller asks for, never above MEDIA_LIMITS (a video's time limit for a video). */
 export function clampLimits(o: { timeoutMs?: number; heapMb?: number }, kind?: string): { timeoutMs: number; heapMb: number } {
@@ -119,9 +131,10 @@ export function prepareDirs(root: string) {
   mkdirSync(d.in, { recursive: true, mode: 0o750 });
   mkdirSync(d.out, { recursive: true, mode: 0o770 });
   checkDirs(root);
-  // The modes exactly (mkdir's are cut by the umask); setgid on out/, so what the worker writes stays in the group.
+  // The modes exactly (mkdir's are cut by the umask); setgid on out/, so what the worker writes stays in the group, and
+  // sticky (gate round 2): in a folder the server owns, the worker can rename or remove only its own files there.
   chmodSync(d.in, 0o750);
-  chmodSync(d.out, 0o2770);
+  chmodSync(d.out, 0o3770);
   return d;
 }
 
@@ -141,6 +154,8 @@ export function writeAtomic(path: string, data: string | Uint8Array, mode = 0o64
   const tmp = join(path, '..', `.w-${process.pid}-${Date.now()}-${Math.random().toString(36).slice(2)}`);
   const fd = openSync(tmp, constants.O_WRONLY | constants.O_CREAT | constants.O_EXCL | constants.O_NOFOLLOW, mode);
   try {
+    // The mode exactly, whatever the umask (the server runs with 077; the other side reads these through the group).
+    fchmodSync(fd, mode);
     const b = typeof data === 'string' ? Buffer.from(data) : data;
     for (let off = 0; off < b.length;) off += writeSync(fd, b, off);
   } finally { closeSync(fd); }
@@ -152,6 +167,9 @@ export const paths = (root: string, id: string) => {
   return {
     input: join(d.in, `${id}.bin`), job: join(d.in, `${id}.json`),
     claim: join(d.out, `${id}.claim`), result: join(d.out, `${id}.json`), output: join(d.out, `${id}.out`),
+    // Written by the worker's main process last, once the job's child is gone (killed and reaped): the server takes the
+    // result, and drops its next job into in/, only then (gate fixes).
+    done: join(d.out, `${id}.done`),
   };
 };
 

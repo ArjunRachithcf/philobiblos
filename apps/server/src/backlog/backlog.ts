@@ -61,7 +61,8 @@ export function allCandidates(db: Db, now = new Date(), viewer = ''): Row[] {
   const sharers = new Map(db.select({ id: t.share.id, personId: t.share.personId }).from(t.share).all().map((s) => [s.id, s.personId]));
 
   // Ideas with their layer, for candidates and for read books (main idea = the first counted one).
-  const tags = countedTags(db);
+  // For a viewer, book ideas private to anyone else never count in what they see (an import's, the AI's from takeaways).
+  const tags = countedTags(db, undefined, viewer ? { as: viewer } : undefined);
   const ideasOfBook = new Map<string, typeof tags>();
   for (const r of tags) ideasOfBook.set(r.bookId, [...(ideasOfBook.get(r.bookId) ?? []), r]);
   const themesOfBook = new Map<string, string[]>();

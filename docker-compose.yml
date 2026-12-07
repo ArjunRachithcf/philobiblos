@@ -27,7 +27,8 @@ services:
       PHILOBIBLOS_LOCALE: ${PHILOBIBLOS_LOCALE:-}
       # AI: Ollama is the default; Claude only after the opt-in in Settings.
       OLLAMA_URL: ${OLLAMA_URL:-}
-      # off: nothing leaves (prices, Open Library and covers stay as they are); docs/security.md
+      # off: nothing leaves (prices, Open Library and covers stay as they are; the mailbox is not read and no join code is
+      # mailed); docs/security.md
       PHILOBIBLOS_EGRESS: ${PHILOBIBLOS_EGRESS:-${SHELF_EGRESS:-on}}
       # A reverse proxy in front of Philobiblos (its address, or a range of at most /24 or /64; comma-separated): only its
       # X-Forwarded-For names the client, for join links' home network (docs/security.md). Empty: the connection's address.
@@ -69,8 +70,9 @@ services:
       # Whose ARC seal vouches for a forward that broke the bookshop's DKIM: your own mail provider's sealing domain, if
       # you forward through one (docs/connectors.md lists common ones). None by default: no provider is assumed.
       PHILOBIBLOS_MAIL_ARC_SEALERS: ${PHILOBIBLOS_MAIL_ARC_SEALERS:-${SHELF_MAIL_ARC_SEALERS:-}}
-      # Your own bookshop connectors (docs/connectors.md): add "./connectors:/connectors:ro,Z" to volumes and set this to
-      # /connectors. Each waits for an admin to enable it in Settings.
+      # Your own bookshop connectors (docs/connectors.md): put them in ./household-connectors (never in ./connectors, the
+      # ones that ship, which a rebuild bakes into the image), add "./household-connectors:/connectors:ro,Z" to volumes and
+      # set this to /connectors. Each waits for an admin to enable it in Settings.
       PHILOBIBLOS_CONNECTORS_DIR: ${PHILOBIBLOS_CONNECTORS_DIR:-}
       # The household's addresses the bookshop writes to (comma-separated); mail to anyone else is not taken.
       PHILOBIBLOS_MAIL_RECIPIENTS: ${PHILOBIBLOS_MAIL_RECIPIENTS:-${SHELF_MAIL_RECIPIENTS:-}}
@@ -87,10 +89,13 @@ services:
   # 256 MB heap does not: ArrayBuffers, libvips); it sees only work/in and work/out.
   # Its own user (PHILOBIBLOS_WORKER_UID: never PHILOBIBLOS_UID, never 0) in Philobiblos's group: it reads work/in (read-only) and writes only
   # work/out, which it cannot replace (its parent is the image's read-only /work). The server makes both at start.
+  # Each job's child runs under nowrite (apps/worker/sandbox: a seccomp filter needing no capability, which
+  # no-new-privileges allows): it can change no file; the worker refuses to start without it.
   philobiblos-worker:
     image: ${PHILOBIBLOS_IMAGE:-${SHELF_IMAGE:-philobiblos:0.1.0}}
     user: "${PHILOBIBLOS_WORKER_UID:-${SHELF_WORKER_UID:-61000}}:${PHILOBIBLOS_GID:-${SHELF_GID:-1000}}"
-    command: [ "node", "/app/worker/dist/main.js" ]
+    # --disable-sigusr1: a job's child must not open the worker's inspector with a signal (the worker refuses to start without it).
+    command: [ "node", "--disable-sigusr1", "/app/worker/dist/main.js" ]
     environment:
       PHILOBIBLOS_WORK_DIR: /work
     volumes: [ "./work/in:/work/in:ro,z", "./work/out:/work/out:z" ]

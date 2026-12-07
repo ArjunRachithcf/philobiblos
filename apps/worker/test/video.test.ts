@@ -12,15 +12,17 @@ import { beforeAll, describe, expect, it } from 'vitest';
 import { MEDIA_LIMITS, clampLimits, paths, prepareDirs, readResult, serverWaitMs, videoContainer, writeAtomic } from '@philobiblos/contracts/media';
 import { cleanJpeg } from '../../server/src/media/client';
 import { runChild, runPending, type WorkerOptions } from '../src/main';
+import { buildSandbox } from './sandbox';
 import { BIN, CODECS, PpmFrames, RLIMITS, checkDecode, checkProbe, decode, toJpegs, decodeArgs, inputArgs, openVideo, plan, probe, rlimitArgs } from '../src/video';
 
 const built = existsSync(join(BIN, 'ffmpeg')) && existsSync(join(BIN, 'ffprobe'));
 if (!built && process.env.PHILOBIBLOS_VIDEO_TESTS === 'required') throw new Error(`no ffmpeg build in ${BIN}: run scripts/video-test.sh`);
 const MAKER = process.env.PHILOBIBLOS_FIXTURE_FFMPEG ?? 'ffmpeg';
 
-const child = { path: fileURLToPath(new URL('../src/child.ts', import.meta.url)), execArgv: ['--import', import.meta.resolve('tsx')] };
+const child = { path: fileURLToPath(new URL('../src/child.ts', import.meta.url)), execArgv: ['--import', import.meta.resolve('tsx')], env: { TSX_DISABLE_CACHE: '1' } };
 let dir: string;
 let o: WorkerOptions;
+const sandbox = built ? buildSandbox() : null;
 const fx: Record<string, string> = {};
 
 /** A video from ffmpeg's test sources: `args` are the maker's, between its inputs and the output file. */
@@ -36,9 +38,9 @@ let n = 0;
 const ID = () => `01V${String(++n).padStart(23, '0')}`;
 async function job(input: string, extra: Partial<WorkerOptions> = {}) {
   const id = ID();
-  const outPath = join(dir, `${id}.out`);
-  const r = await runChild({ ...o, ...extra }, 'video.frames', input, outPath, id);
-  return { r, out: r.ok ? readFileSync(outPath) : null };
+  // The child gets the video as a descriptor and answers its frames over IPC (it writes no file).
+  const { r, data } = await runChild({ ...o, ...extra }, 'video.frames', input, id);
+  return { r, out: r.ok ? data ?? null : null };
 }
 const at = (r: Awaited<ReturnType<typeof job>>['r']) => (r.ok && r.kind === 'video.frames' ? r.frames.map((f) => f.at) : []);
 
@@ -109,7 +111,8 @@ beforeAll(() => {
   process.env.PHILOBIBLOS_WORKER_TEST = '1';
   dir = mkdtempSync(join(tmpdir(), 'philobiblos-video-'));
   prepareDirs(join(dir, 'work'));
-  o = { root: join(dir, 'work'), child };
+  // Under nowrite, as in production: ffmpeg and ffprobe run under its filter too.
+  o = { root: join(dir, 'work'), child, ...(sandbox ? { sandbox } : {}) };
   fx.h264 = make('ok.mp4', [...src('320x240', 10, 9), '-f', 'lavfi', '-i', 'sine=d=9'], [...x264, '-c:a', 'aac', '-shortest']);
   fx.hevc = make('hevc.mov', src('320x240', 10, 3), ['-c:v', 'libx265', '-preset', 'ultrafast', '-tag:v', 'hvc1', '-x265-params', 'log-level=none']);
   fx.vp9 = make('vp9.webm', src('320x240', 10, 3), ['-c:v', 'libvpx-vp9', '-deadline', 'realtime', '-cpu-used', '8']);

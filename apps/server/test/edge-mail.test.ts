@@ -273,7 +273,11 @@ describe('without the edge\'s verified address the rule never matches: the perso
   it('an empty header, or one that is not one plain address, is none: they wait, nothing kept', async () => {
     const { app: a, db } = await app();
     rule(db, DOMAIN);
-    const bad: (string | string[])[] = ['', 'Jo <jo@family.example>', 'jo@family.example, sam@family.example', ['jo@family.example', 'jo@family.example'], '"jo"@family.example', 'jo@[192.0.2.1]'];
+    const bad: string[] = ['', 'Jo <jo@family.example>', 'jo@family.example, sam@family.example', '"jo"@family.example', 'jo@[192.0.2.1]'];
+    // Sent twice, it is no identity at all (gate fixes: any identity header twice): nobody is stored.
+    const twice = await a.inject({ url: '/api/me', remoteAddress: PROXY, headers: hl('hl-twice', 'Someone', 'adult', ['jo@family.example', 'jo@family.example']) });
+    expect(twice.statusCode).toBe(401);
+    expect(byExternal(db, 'hl-twice')).toBeUndefined();
     for (const [i, e] of bad.entries()) {
       const res = await a.inject({ url: '/api/me', remoteAddress: PROXY, headers: hl(`hl-bad${i}`, 'Someone', 'adult', e) });
       expect(res.statusCode, JSON.stringify(e)).toBe(403);
@@ -391,7 +395,7 @@ describe('a decline holds against the rule, until an admin approves them', () =>
     // exists (standalone), on a waiting row that carries a Homeward id.
     const { app: s0, db } = await app(standalone());
     const { createSession } = await import('../src/auth/sessions');
-    const cookie = `philobiblos_session=${createSession(db, 'p_alex', null, new Date()).token}`;
+    const cookie = `__Host-philobiblos_session=${createSession(db, 'p_alex', null, new Date()).token}`;
     db.insert(t.person).values({ id: 'p_jo', externalId: 'hl-jo', name: 'Jo', role: 'adult', state: 'waiting', arrivedAt: new Date().toISOString() }).run();
     expect((await s0.inject({ method: 'POST', url: '/api/people/waiting/p_jo/decline', headers: { cookie, origin: ORIGIN } })).statusCode).toBe(204);
     expect(wasDeclined(db, k, 'hl-jo')).toBe(true);

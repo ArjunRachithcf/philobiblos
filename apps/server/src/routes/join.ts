@@ -26,6 +26,7 @@ import type { FastifyInstance, FastifyReply, FastifyRequest } from 'fastify';
 import { eq } from 'drizzle-orm';
 import { ulid } from 'ulid';
 import type { Config } from '../config';
+import { isPublicMailDomain } from '../config';
 import type { Db } from '../db/open';
 import * as t from '../db/schema';
 import { requireAdmin, requireFreshSignIn } from '../auth/hook';
@@ -191,7 +192,9 @@ export async function joinRoutes(app: FastifyInstance, cfg: Config, db: Db, weba
     // The person to be: their id is the passkey's user handle. Nothing is stored until the passkey is enrolled.
     const personId = ulid();
     const { challenge, options } = await webauthn.registrationOptions({ userId: personId, userName: name, exclude: [] });
-    return answer(reply, start, 200, { challengeId: challenges.put({ challenge, kind: 'join', joinLinkId: link.id, tokenHash: hash, personId, name, ...(codeRequest ? { codeRequest } : {}) }), options });
+    const challengeId = challenges.put({ challenge, kind: 'join', joinLinkId: link.id, tokenHash: hash, personId, name, ...(codeRequest ? { codeRequest } : {}) }, Date.now(), addressKey(address(req) ?? req.socket.remoteAddress));
+    if (!challengeId) return answer(reply, start, 429, TOO_MANY);
+    return answer(reply, start, 200, { challengeId, options });
   });
 
   app.post<{ Body: { challengeId?: unknown; response?: unknown; label?: unknown } }>('/join/verify', pub, async (req, reply) => {
@@ -227,7 +230,7 @@ export async function joinRoutes(app: FastifyInstance, cfg: Config, db: Db, weba
         const accepted = admission.outcome === 'accept';
         tx.insert(t.person).values({
           id: pending.personId!, name: pending.name!, role: RULE_ROLE, state: accepted ? 'active' : 'waiting', handle: accepted ? suggestHandle(tx, pending.name!) : null,
-          arrivedAt: now.toISOString(), settingsJson: '{}', ...(accepted ? { admittedLink: link.id, admittedBy: link.createdBy, admittedDomain: domainMatched ? link.mailDomain : null } : {}),
+          arrivedAt: now.toISOString(), settingsJson: '{}', passkeyEnrolled: 1, ...(accepted ? { admittedLink: link.id, admittedBy: link.createdBy, admittedDomain: domainMatched ? link.mailDomain : null } : {}),
         }).run();
         if (!accepted) {
           tx.insert(t.joinRequest).values({
@@ -312,7 +315,7 @@ export async function joinRoutes(app: FastifyInstance, cfg: Config, db: Db, weba
       if (!mail.key) return reply.code(400).send({ error: 'mailDomain: the mail-domain rule needs outgoing SMTP, set by whoever runs Philobiblos (PHILOBIBLOS_SMTP_HOST)' });
       domain = mailDomain(b.mailDomain);
       if (!domain) return reply.code(400).send({ error: 'mailDomain: a domain such as example.org' });
-      if (mail.publicDomains.has(domain)) return reply.code(400).send({ error: `mailDomain: anyone can have an address at ${domain} (a public mail provider), so it cannot let anyone in` });
+      if (isPublicMailDomain(mail.publicDomains, domain)) return reply.code(400).send({ error: `mailDomain: anyone can have an address at ${domain} (a public mail provider), so it cannot let anyone in` });
     }
     try {
       const rules: LinkRules = {

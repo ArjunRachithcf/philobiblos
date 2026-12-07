@@ -217,7 +217,9 @@ describe('ideas: rename and merge', () => {
       { bookId: book, ideaId: p1!, layer: 'core', confidence: 0.6, state: 'proposed', privateTo: id.partner },
       { bookId: book, ideaId: p2!, layer: 'core', confidence: 1, state: 'confirmed', reviewedBy: id.alex },
     ]).run();
-    await send('alex', 'PATCH', `/api/ideas/${p1}`, { mergeInto: p2 });
+    // Only its owner sees an idea only their private rows use, so only they may merge it (gate round 2: 404 for Alex).
+    expect((await send('alex', 'PATCH', `/api/ideas/${p1}`, { mergeInto: p2 })).statusCode).toBe(404);
+    await send('partner', 'PATCH', `/api/ideas/${p1}`, { mergeInto: p2 });
     expect(db.select().from(t.bookIdea).where(and(eq(t.bookIdea.bookId, book), eq(t.bookIdea.ideaId, p1!))).get()).toMatchObject({ state: 'proposed', privateTo: id.partner, reviewedBy: null });
     const sam = (await get('partner', '/api/proposals')).json().ideas;
     expect(sam).toContainEqual(expect.objectContaining({ idea: { id: p1, name: 'Private B' }, book: expect.objectContaining({ id: book }) }));

@@ -6,14 +6,19 @@ import type { Db } from '../db/open';
 import * as t from '../db/schema';
 import { hashToken, looksLikeToken, newToken } from './tokens';
 
-export const SESSION_COOKIE = 'philobiblos_session';
 /**
- * The cookie's name before the rename (philobiblos#30), read until 0.2.0 so nobody is signed out by the upgrade, and
- * never set again: a request that brings only this one gets SESSION_COOKIE with the same token, for what is left of the
- * session, and this one cleared (routes/auth.ts sessionCookie). It is the same token checked the same way (its SHA-256
- * must be a live session row), set with the same attributes; when both cookies come, SESSION_COOKIE's is the one read.
+ * `__Host-`: the browser keeps it only Secure, for Path=/ and with no Domain, so no other host (a sibling under the same
+ * domain, a page on plain http) can set or shadow it (gate fixes).
  */
-export const LEGACY_SESSION_COOKIE = 'shelf_session';
+export const SESSION_COOKIE = '__Host-philobiblos_session';
+/**
+ * The cookie's names before: `philobiblos_session` (until the gate fixes) and `shelf_session` (before the rename,
+ * philobiblos#30). Read until 0.2.0 so nobody is signed out by an upgrade, and never set again: a request that brings
+ * only an old one gets SESSION_COOKIE with the same token, for what is left of the session, and the old ones cleared
+ * (cookie.ts requestSession). The same token checked the same way (its SHA-256 must be a live session row); of the names
+ * a request brings, the newest is the one read, never an older one next to it, even when the newer is dead.
+ */
+export const LEGACY_SESSION_COOKIES = ['philobiblos_session', 'shelf_session'] as const;
 export const SESSION_DAYS = 30;
 export const IDLE_DAYS = 7;
 const DAY = 86_400_000;
@@ -65,12 +70,15 @@ export function pruneSessions(db: Db, now = new Date()): void {
   db.delete(t.session).where(or(lt(t.session.expiresAt, now.toISOString()), lt(t.session.lastSeenAt, idle))).run();
 }
 
-/** The session token a request's cookies carry: SESSION_COOKIE's when it is there, else the old name's. */
+/** The session token a request's cookies carry: SESSION_COOKIE's when it is there, else the newest old name's. */
 export function sessionToken(cookies: Record<string, string | undefined> | undefined): { token: string | undefined; legacy: boolean } {
   const now = cookies?.[SESSION_COOKIE];
   if (now !== undefined) return { token: now, legacy: false };
-  const old = cookies?.[LEGACY_SESSION_COOKIE];
-  return { token: old, legacy: old !== undefined };
+  for (const name of LEGACY_SESSION_COOKIES) {
+    const old = cookies?.[name];
+    if (old !== undefined) return { token: old, legacy: true };
+  }
+  return { token: undefined, legacy: false };
 }
 
 export const cookieOptions = (maxAgeSeconds: number) => ({

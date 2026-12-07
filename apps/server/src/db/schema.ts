@@ -31,6 +31,9 @@ export const person = sqliteTable('person', {
   // When they finished or skipped their first visit (ADR 0011, philobiblos#34 slice 5); null: it opens for them. People
   // from before it, and an imported household, have had theirs.
   firstVisitAt: text('first_visit_at'),
+  // 1 once they enrolled a passkey, ever: kept when they become a kid (which removes the passkeys), so an admin's invite,
+  // which is for a first passkey only, is refused for them for good (recovery: `philobiblos recover` on the server).
+  passkeyEnrolled: integer('passkey_enrolled').notNull().default(0),
 }, (t) => [
   check('person_role', sql`${t.role} IN ('admin','adult','kid')`), uniqueIndex('person_handle').on(t.handle),
   check('person_state', sql`${t.state} IN ('waiting','active') AND (${t.state} = 'active' OR (${t.role} = 'adult' AND ${t.handle} IS NULL))`),
@@ -58,6 +61,8 @@ export const session = sqliteTable('session', {
   lastSeenAt: text('last_seen_at').notNull(),
   expiresAt: text('expires_at').notNull(),
   passkeyId: text('passkey_id').references(() => passkey.id, { onDelete: 'cascade' }),
+  /** 1 for a session made before the cookie became __Host-philobiblos_session: only those may come under an old name. */
+  legacyCookie: integer('legacy_cookie').notNull().default(0),
 });
 
 export const invite = sqliteTable('invite', {
@@ -250,6 +255,8 @@ export const reading = sqliteTable('reading', {
   takeaway: text('takeaway'),
   finishedAt: text('finished_at'),
   updatedAt: text('updated_at').notNull(),
+  /** A takeaway kept aside while its person is a kid (people.ts becameKid), theirs again when they are an adult. */
+  hiddenTakeaway: text('hidden_takeaway'),
 }, (t) => [
   primaryKey({ columns: [t.personId, t.bookId] }),
   check('reading_status', sql`${t.status} IN ('to_read','reading','read','abandoned')`),
@@ -259,9 +266,14 @@ export const reading = sqliteTable('reading', {
 // Knowledge --------------------------------------------------------------
 export const idea = sqliteTable('idea', {
   id: text('id').primaryKey(),
-  name: text('name').notNull().unique(),
+  name: text('name').notNull(),
   mergedInto: text('merged_into').references((): AnySQLiteColumn => idea.id),
-});
+  /**
+   * 0, or what keeps apart an idea named as another someone cannot see (round 4, knowledge/private-ideas.ts): the name
+   * itself stays as people see it. Never sent, never sorted or searched on.
+   */
+  nameDup: integer('name_dup').notNull().default(0),
+}, (t) => [uniqueIndex('idea_name_dup').on(t.name, t.nameDup)]);
 
 export const bookIdea = sqliteTable('book_idea', {
   bookId: text('book_id').notNull().references(() => book.id, { onDelete: 'cascade' }),
@@ -318,6 +330,49 @@ export const ideaMerge = sqliteTable('idea_merge', {
   mergedAt: text('merged_at').notNull(),
   undoneBy: text('undone_by').references(() => person.id, { onDelete: 'set null' }),
   undoneAt: text('undone_at'),
+  /** Made while the idea was only someone's private rows': theirs alone to see in the log (round 3). */
+  privateTo: text('private_to').references(() => person.id, { onDelete: 'cascade' }),
+});
+
+// Renames of the shared vocabulary's ideas (gate fixes): who, when, from what to what, as merges are logged.
+/**
+ * Changes to the household's people (gate round 2): who was added, approved, renamed, given another role or removed,
+ * by whom and when, for the admins (GET /people/changes). The person's name is copied: the row outlives them.
+ */
+export const personChange = sqliteTable('person_change', {
+  id: text('id').primaryKey(),
+  personId: text('person_id').references(() => person.id, { onDelete: 'set null' }),
+  name: text('name').notNull(),
+  change: text('change').notNull(),
+  byId: text('by_id').references(() => person.id, { onDelete: 'set null' }),
+  at: text('at').notNull(),
+  /** added, approved, declined, role, name, handle, removed, recovery (round 3: the log's filter and its first page). */
+  kind: text('kind').notNull().default('other'),
+});
+
+/**
+ * The people notices waiting past the hourly limit (round 3: push/push.ts peopleNotifier), kept so a restart drops none:
+ * `p:<person id>` for a person to tell, `d:<device id>` for a device of a person made a kid or removed, copied because
+ * the device's own row goes with the change. Sent and deleted together, at the latest PEOPLE_PUSH.coalesceMs on.
+ */
+export const pendingNotice = sqliteTable('pending_notice', {
+  id: text('id').primaryKey(),
+  personId: text('person_id').references(() => person.id, { onDelete: 'cascade' }),
+  endpoint: text('endpoint'),
+  p256dh: text('p256dh'),
+  auth: text('auth'),
+  at: text('at').notNull(),
+});
+
+export const ideaRename = sqliteTable('idea_rename', {
+  id: text('id').primaryKey(),
+  ideaId: text('idea_id').notNull().references(() => idea.id),
+  fromName: text('from_name').notNull(),
+  toName: text('to_name').notNull(),
+  renamedBy: text('renamed_by').references(() => person.id, { onDelete: 'set null' }),
+  renamedAt: text('renamed_at').notNull(),
+  /** Made while the idea was only someone's private rows': theirs alone to see in the log (round 3). */
+  privateTo: text('private_to').references(() => person.id, { onDelete: 'cascade' }),
 });
 
 export const bookLink = sqliteTable('book_link', {

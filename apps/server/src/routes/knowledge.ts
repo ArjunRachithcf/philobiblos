@@ -4,7 +4,7 @@ import type { Config } from '../config';
 import type { Db } from '../db/open';
 import { requireAdmin } from '../auth/hook';
 import { ThemeError, themeLanguage, vocabulary } from '../knowledge/themes';
-import { KnowledgeError, editIdea, getBrain, listMerges, listProposals, reviewBookIdea, reviewIdeaProposal, reviewLink, undoMerge } from '../knowledge/knowledge';
+import { KnowledgeError, editIdea, getBrain, listMerges, listProposals, listRenames, reviewBookIdea, reviewIdeaProposal, reviewLink, undoMerge } from '../knowledge/knowledge';
 
 export async function knowledgeRoutes(app: FastifyInstance, cfg: Config, db: Db) {
   const language = themeLanguage(cfg.locale);
@@ -13,8 +13,9 @@ export async function knowledgeRoutes(app: FastifyInstance, cfg: Config, db: Db)
     throw e;
   };
   app.get<{ Params: { personId: string } }>('/people/:personId/brain', async (req, reply) => {
-    // Your own brain holds your themes too (knowledge/themes.ts); anyone else's never shows them.
-    try { return getBrain(db, req.params.personId, undefined, req.params.personId === req.caller!.personId ? { language } : undefined); } catch (e) { return fail(reply, e); }
+    // Your own brain holds your themes too (knowledge/themes.ts); anyone else's never shows them. Book ideas private to
+    // someone else (their import's, the AI's from their takeaways) count in nobody else's view.
+    try { return getBrain(db, req.params.personId, undefined, req.params.personId === req.caller!.personId ? { language } : undefined, req.caller!.personId); } catch (e) { return fail(reply, e); }
   });
   app.get('/proposals', async (req) => listProposals(db, req.caller!.personId));
   app.put<{ Params: { fromBook: string; toBook: string } }>('/links/:fromBook/:toBook', async (req, reply) => {
@@ -32,7 +33,9 @@ export async function knowledgeRoutes(app: FastifyInstance, cfg: Config, db: Db)
   // The shared vocabulary, and your own themes apart (never anyone else's: knowledge/themes.ts).
   app.get('/ideas', async (req) => vocabulary(db, req.caller!.personId, language));
   // Any adult may merge (the shared vocabulary); admins may undo one.
-  app.get('/ideas/merges', async () => listMerges(db));
+  app.get('/ideas/merges', async (req) => listMerges(db, req.caller!.personId));
+  // Renames of the shared vocabulary, logged like merges (who, when, from what).
+  app.get('/ideas/renames', async (req) => listRenames(db, req.caller!.personId));
   app.post<{ Params: { mergeId: string } }>('/ideas/merges/:mergeId/undo', async (req, reply) => {
     if (!requireAdmin(req, reply)) return;
     try { return undoMerge(db, req.params.mergeId, req.caller!.personId); } catch (e) { return fail(reply, e); }
