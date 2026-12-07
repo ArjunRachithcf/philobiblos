@@ -7,6 +7,7 @@ import type { Db } from '../db/open';
 import * as t from '../db/schema';
 import { purgeTakeawayRuns } from '../library/ai-context';
 import type { Role } from '../identity';
+import { ShareError, cutUploads } from '../shares/shares';
 import { revokeJoinLinksBy } from './join-links';
 
 export type Person = typeof t.person.$inferSelect;
@@ -136,11 +137,12 @@ export function editPerson(db: Db, id: string, patch: Partial<PersonInput>): Per
 
 /**
  * Kids never sign in: becoming one ends every session and removes every passkey, link and device (here and under
- * HomersLab, household/waiting.ts), and hides the themes they picked themselves, which a kid's adults would otherwise see
- * (becameAdult shows them again). Nor do they get
- * notifications (push/push.ts checks the role at each send too).
+ * HomersLab, household/waiting.ts), cuts the shares they have arriving (as revoking a token does, philobiblos#23), and
+ * hides the themes they picked themselves, which a kid's adults would otherwise see (becameAdult shows them again). Nor
+ * do they get notifications (push/push.ts checks the role at each send too).
  */
 export function becameKid(db: Db, id: string): void {
+  cutUploads((u) => u.personId === id, new ShareError(403, 'kids do not share'));
   db.delete(t.session).where(eq(t.session.personId, id)).run();
   db.delete(t.passkey).where(eq(t.passkey.personId, id)).run();
   db.delete(t.invite).where(eq(t.invite.personId, id)).run();

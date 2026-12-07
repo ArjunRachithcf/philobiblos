@@ -1,10 +1,10 @@
 // Free sentences (ADR 0011, philobiblos#34 slice 7): in the first visit, what a person feels and wants to read about, in
 // their own words; Philobiblos proposes themes and books from it (the AI, or plain matching without it), and nothing counts
 // until it is tapped. Private to its writer; a kid's under 13 written by, and private to, the household's adults. For an
-// older kid the server answers 403 and the card is not shown. The card says what reads a sentence: the household's own
-// AI (Ollama), plain matching, or Claude, only for an adult's own once they turned on "Sentences to Claude" (a kid's never).
+// older kid the server answers 403 and the card is not shown. The card says what reads a sentence (sentence-reader.ts).
 import { useCallback, useEffect, useId, useState } from 'react';
 import { ApiError, api, message, type Sentence, type SentenceProposal, type Settings } from '../api';
+import { postSentence, sentenceReader } from '../sentence-reader';
 import { Icon, Notice } from '../ui';
 
 export function Sentences({ who, kid, name, onTaken }: { who: string; kid: boolean; name: string; onTaken: () => void }) {
@@ -38,21 +38,15 @@ export function Sentences({ who, kid, name, onTaken }: { who: string; kid: boole
     e.preventDefault();
     const t = text.replace(/\s+/g, ' ').trim();
     if (!t) return;
-    void run(async () => { await api(base, { method: 'POST', body: { text: t } }); setText(''); }, 'Written. Proposals follow.');
+    // The settings read again first: the line about who reads it is the server's state now (sentence-reader.ts).
+    void run(async () => { const r = await postSentence(api, base, t, kid, settings); setSettings(r.settings); setText(''); }, 'Written. Proposals follow.');
   };
   const decide = (s: Sentence, p: SentenceProposal, state: 'taken' | 'dismissed') => run(async () => {
     await api(`${base}/${encodeURIComponent(s.id)}/proposals/${encodeURIComponent(p.id)}`, { method: 'PUT', body: { state } });
     if (state === 'taken') onTaken();
   }, state === 'taken' ? (p.kind === 'theme' ? `${p.name} is a theme now.` : `${p.name} is in the backlog.`) : `${p.name} dismissed.`);
 
-  const ai = settings?.ai;
-  const aiOn = ai != null && ai.jobs?.suggest !== false;
-  const claude = aiOn && ai.provider === 'claude';
-  const toClaude = !kid && claude && settings?.person?.sentencesToClaude === true;
-  const ownAi = aiOn && ai.provider === 'ollama' && ai.ollamaConfigured === true;
-  const reader = toClaude ? 'Read by Claude, Anthropic’s service, which you turned on: it leaves this server, without your name.'
-    : claude ? (kid ? 'It never goes to Claude: Philobiblos matches it against themes here, on this server.' : 'Claude does not read it unless you turn that on below; Philobiblos matches it against themes here, on this server.')
-      : ownAi ? 'Read by the household’s own AI; it does not leave your network.' : 'No AI reads it: Philobiblos matches it against themes, on this server.';
+  const { toClaude, claude, line: reader } = sentenceReader(settings, kid);
   const flip = () => run(async () => {
     const on = !toClaude;
     await api('/settings', { method: 'PATCH', body: { person: { sentencesToClaude: on } } });

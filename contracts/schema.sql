@@ -450,7 +450,7 @@ CREATE TABLE sealed_secret (               -- the delivery address (ADR 0009); t
 
 CREATE TABLE ai_run (
   id TEXT PRIMARY KEY NOT NULL, job TEXT NOT NULL, provider TEXT NOT NULL, model TEXT NOT NULL,
-  prompt_version TEXT NOT NULL, input_hash TEXT NOT NULL, output_json TEXT, cost_c INTEGER,
+  prompt_version TEXT NOT NULL, input_hash TEXT NOT NULL, output_json TEXT, cost_c INTEGER, -- input_hash: HMAC keyed from the sealing key (HKDF info "ai-input")
   started_at TEXT NOT NULL, finished_at TEXT, error TEXT,
   takeaways_of TEXT REFERENCES person(id) ON DELETE CASCADE, -- whose takeaways the input held; purged when they opt out
   person_id    TEXT REFERENCES person(id) ON DELETE CASCADE, -- whose request it served (a share's sharer, a suggestion's person); NULL: the household's

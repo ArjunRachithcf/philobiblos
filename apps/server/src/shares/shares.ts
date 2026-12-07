@@ -48,7 +48,7 @@ export const SHARE_UPLOADS = { max: 6, perPerson: 2, idleMs: 15_000, deadlineMs:
 export const STAGED_MAX_AGE_MS = 3600_000;
 
 export class ShareError extends Error {
-  constructor(readonly status: 400 | 401 | 408 | 413 | 415 | 429 | 503, message: string) { super(message); }
+  constructor(readonly status: 400 | 401 | 403 | 408 | 413 | 415 | 429 | 503, message: string) { super(message); }
 }
 
 /** Cuts the open uploads `which` picks (a revoked token's); how many were cut. */
@@ -69,7 +69,12 @@ export const IMAGE_HEADER = { jpeg: 6, png: 33, webp: 20, gif: 13 } as const;
 export function imageType(b: Uint8Array): 'jpeg' | 'png' | 'webp' | 'gif' | null {
   const at = (i: number, ...v: number[]) => v.every((x, k) => b[i + k] === x);
   const ascii = (i: number, s: string) => at(i, ...Buffer.from(s, 'latin1'));
-  if (b.length >= IMAGE_HEADER.jpeg && at(0, 0xff, 0xd8, 0xff) && b[3]! >= 0xc0 && b[3]! <= 0xfe && ((b[4]! << 8) | b[5]!) >= 2) return 'jpeg';
+  if (b.length >= IMAGE_HEADER.jpeg && at(0, 0xff, 0xd8, 0xff)) {
+    // Fill bytes (0xFF) may come before the first marker (ITU-T T.81 B.1.1.2): skipped, within the bytes read.
+    let i = 2;
+    while (i + 1 < b.length && b[i + 1] === 0xff) i++;
+    if (i + 4 <= b.length && b[i + 1]! >= 0xc0 && b[i + 1]! <= 0xfe && ((b[i + 2]! << 8) | b[i + 3]!) >= 2) return 'jpeg';
+  }
   if (b.length >= IMAGE_HEADER.png && at(0, 0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a, 0, 0, 0, 13) && ascii(12, 'IHDR')) return 'png';
   if (b.length >= IMAGE_HEADER.webp && ascii(0, 'RIFF') && ascii(8, 'WEBP') && (ascii(12, 'VP8 ') || ascii(12, 'VP8L') || ascii(12, 'VP8X'))) return 'webp';
   if (b.length >= IMAGE_HEADER.gif && (ascii(0, 'GIF87a') || ascii(0, 'GIF89a'))) return 'gif';

@@ -663,12 +663,26 @@ describe('titles and names in every script (philobiblos#86 review)', () => {
     // Not at the end, or no number sign: it counts.
     expect(titleKey('(Coastlines, #2) Harbour Lights')).not.toBe(titleKey('Harbour Lights'));
     expect(titleKey('Harbour Lights (illustrated)')).not.toBe(titleKey('Harbour Lights'));
+    // A number sign without a number is not a series (philobiblos#88): two programming books stay two.
+    expect(titleKey('Learning (C#)')).not.toBe(titleKey('Learning (F#)'));
+    expect(titleKey('Learning (C#)')).not.toBe(titleKey('Learning'));
+    expect(titleKey('Notes (#hashtag)')).not.toBe(titleKey('Notes'));
+    expect(titleKey('Learning (C#, #2)')).toBe(titleKey('Learning'));
+    // A "#" right after a letter is a language's name, never a series mark, number or not (#92 review).
+    expect(titleKey('Learning (C# 7)')).not.toBe(titleKey('Learning (C# 8)'));
+    expect(titleKey('Programming F# (F# 4.0)')).not.toBe(titleKey('Programming F# (F# 3.0)'));
+    expect(titleKey('Learning (C#7)')).not.toBe(titleKey('Learning'));
+    expect(titleKey('Harbour Lights (Coastlines,#2)')).toBe(titleKey('Harbour Lights'));
+    // An omnibus's range, and a space after the sign, are a series number too.
+    expect(titleKey('The Coastlines Trilogy (Coastlines, #1-3)')).toBe(titleKey('The Coastlines Trilogy'));
+    expect(titleKey('The Coastlines Trilogy (Coastlines # 1–3)')).toBe(titleKey('The Coastlines Trilogy'));
     // A title that is only the suffix keeps it.
     expect(titleKey('(Coastlines, #2)')).toBe(textKey('Coastlines 2'));
     // Linear on a run of unclosed parentheses and of "(…#": no quadratic backtracking (a title is at most a few hundred
     // characters; this is a hundred times that).
     const started = performance.now();
     titleKey('('.repeat(50_000)); titleKey('(a#'.repeat(20_000)); titleKey(`(${'a'.repeat(50_000)}`);
+    titleKey(`(${'#'.repeat(50_000)}`); titleKey(`(${'#1'.repeat(25_000)}`); titleKey(`(#${' '.repeat(50_000)}`); // philobiblos#88
     expect(performance.now() - started).toBeLessThan(500);
     const a = await app({ env: { PHILOBIBLOS_EGRESS: 'off' } });
     const v1 = (await a.call(a.as('p_sam'), 'POST', '/people/p_sam/read-books', { title: 'Collected Poems (Volume 1)', author: 'Ada Reed' })).json();

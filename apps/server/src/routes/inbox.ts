@@ -40,13 +40,18 @@ export async function inboxRoutes(app: FastifyInstance, cfg: Config, db: Db, sha
   const rate = new Limiter(SHARE_RATE.max, SHARE_RATE.windowMs);
   app.post('/shares', { config: { auth: 'person-or-share-token' } }, async (req, reply) => {
     const me = req.caller!.personId;
-    if (!rate.hit(me)) return reply.code(429).send({ error: 'too many shares: wait a few minutes' });
+    // A 429 is answered before the body is read: the connection closes after it, so the unread upload cannot hold the
+    // socket open until the request timeout (philobiblos#23).
+    if (!rate.hit(me)) return reply.code(429).header('connection', 'close').send({ error: 'too many shares: wait a few minutes' });
     try {
       const row = await receiveShare(req, db, { dataDir: cfg.dataDir, workDir: cfg.workDir, personId: me, tokenId: req.caller!.tokenId });
       // Files go to the media worker first; either way the AI reads the share after (ShareProcessor's `after`).
       void shares.kick();
       return reply.code(202).send({ id: row.id, status: row.status });
-    } catch (e) { return fail(reply, e); }
+    } catch (e) {
+      if (e instanceof ShareError && e.status === 429) reply.header('connection', 'close');
+      return fail(reply, e);
+    }
   });
   app.get<{ Params: { id: string } }>('/shares/:id', async (req, reply) => {
     const s = ownShare(db, req.caller!.personId, req.params.id);
